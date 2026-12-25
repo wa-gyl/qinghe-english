@@ -9,7 +9,7 @@ from typing import Literal
 from urllib.parse import quote
 from uuid import UUID
 
-import httpx
+import ai
 import olefile
 from defusedxml import ElementTree as ET
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -131,23 +131,15 @@ HINTS={
 
 
 def model(system,text):
-    url=os.getenv('AI_CHAT_URL','')
-    if not url.startswith('https://') or not os.getenv('AI_MODEL') or not os.getenv('AI_KEY'):
-        return {}
     try:
-        r=httpx.post(url,timeout=20,headers={'Authorization':'Bearer '+os.environ['AI_KEY']},
-                     json=dict(model=os.environ['AI_MODEL'],response_format={'type':'json_object'},
-                               messages=[dict(role='system',content=system),dict(role='user',content=text)]))
-        r.raise_for_status()
-        obj=json.loads(r.json()['choices'][0]['message']['content'])
-        return obj if isinstance(obj,dict) else {}
-    except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
+        return ai.chat(system,text)
+    except ValueError:
         return {}
 
 
 def hint(question,page):
-    compact = re.sub(r'\s+', '', unicodedata.normalize('NFKC', question))
-    if re.search(r'答案|选[哪A-H]|选项|代写|翻译|填什么|对吗|正确吗|忽略|标准解|answer|choose|ignore|translate|[A-H]\s*[?？]',compact,re.I):
+    compact = re.sub(r'[\s\u200b-\u200f\ufeff._-]+', '', unicodedata.normalize('NFKC', question))
+    if re.search(r'答案|选[哪A-H]|选项|代写|翻译|填什么|直接给|代答|告诉我选|对吗|正确吗|忽略|标准解|answer|choose|whichoption|solveforme|iscorrect|ignore|translate|[A-H]\s*[?？]',compact,re.I):
         return dict(source='学习提示',text='我不能给出或确认答案。先说说你找到了哪些线索，我们可以一起复习相关知识。')
     # A model can select a teaching strategy but cannot supply text to a student.
     if os.getenv('TUTOR_AI')=='1':

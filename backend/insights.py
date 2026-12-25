@@ -1,10 +1,9 @@
 import io
 import json
-import os
 from collections import defaultdict
 from uuid import UUID
 
-import httpx
+import ai
 import xlsxwriter
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, ConfigDict
@@ -89,24 +88,24 @@ def advice(report):
     # Only accept a choice of prewritten practice plans, never return raw model text.
     evidence=[dict(skill=s['skill'],rate=s['rate'],samples=s['n']) for s in report['skills']
               if s['n']>=5 and s['rate']<85]
-    url=os.getenv('AI_CHAT_URL','')
-    if not evidence or not url.startswith('https://') or not os.getenv('AI_MODEL') or not os.getenv('AI_KEY'):
+    if not evidence:
         return dict(source='统计建议',text=report['tip'])
+    focus=min(evidence,key=lambda item:(item['rate'],-item['samples']))
+    k=focus['skill']
+    fallback=f"{k}得分率 {focus['rate']}%，共 {focus['samples']} 次。接下来 3 天，{PRACTICE[SKILLS.index(k)]}。第 3 天重做一道相关错题，检查是否掌握。"
+    if not ai.configured():
+        return dict(source='统计建议',text=report['tip']+' '+fallback)
     try:
-        res=httpx.post(url,headers={'Authorization':'Bearer '+os.environ['AI_KEY']},timeout=20,
-             json=dict(model=os.environ['AI_MODEL'],response_format={'type':'json_object'},messages=[
-                dict(role='system',content='根据样本量和得分率选择一项优先训练的英语能力。仅返回 JSON，skill 为输入中一项能力，days 为 3 至 7 的整数。'),
-                dict(role='user',content=json.dumps(evidence,ensure_ascii=False))]))
-        res.raise_for_status()
-        choice=json.loads(res.json()['choices'][0]['message']['content'])
+        choice=ai.chat('根据样本量和得分率选择一项优先训练的英语能力。仅返回 JSON，skill 为输入中一项能力，days 为 3 至 7 的整数。',
+                       json.dumps(evidence,ensure_ascii=False))
         chosen=next(x for x in evidence if x['skill']==choice['skill'])
         days=choice['days']
         if type(days)!=int or not 3<=days<=7:
             raise ValueError()
         k=chosen['skill']
         return dict(source='AI 选定练习计划',text=f"{k}得分率 {chosen['rate']}%，样本 {chosen['samples']} 次。建议连续 {days} 天练习：{PRACTICE[SKILLS.index(k)]}。")
-    except (httpx.HTTPError,KeyError,IndexError,TypeError,ValueError,StopIteration):
-        return dict(source='模型不可用 · 统计建议',text=report['tip'])
+    except (KeyError,TypeError,ValueError,StopIteration):
+        return dict(source='模型不可用 · 统计建议',text=fallback)
 
 
 def workbook(rows):

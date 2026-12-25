@@ -1,3 +1,4 @@
+import ai
 import hashlib
 import secrets
 import os
@@ -156,6 +157,23 @@ def require(ok):
 
 def admin(m):
     require(m.role=='admin')
+
+@app.get(api+'/admin/ai')
+def ai_status(m=ME):
+    admin(m)
+    ready=ai.configured()
+    return dict(ready=ready,vision=bool(os.getenv('AI_VISION_MODEL')),tutor=ready and os.getenv('TUTOR_AI')=='1',
+                missing=[k for k in ('AI_CHAT_URL','AI_MODEL','AI_KEY') if not os.getenv(k,'').strip()])
+
+@app.post(api+'/admin/ai/test')
+def ai_test(m=ME):
+    admin(m)
+    try:
+        if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping').get('ok') is True:
+            return {'ok':True}
+    except ValueError:
+        pass
+    raise HTTPException(502,'模型测试未通过，请检查服务地址、密钥、模型及 JSON 支持')
 
 def manage(db,m,room,permission='publish'):
     r=next((x for x in rooms(m,db) if x.id==room),None)

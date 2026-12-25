@@ -118,6 +118,9 @@ def test_paper_lifecycle(db):
     data=dict(title='Unit 4',category='课堂测试',opens=now.isoformat(),due=(now+timedelta(days=1)).isoformat(),
               questions=[dict(stem='Read',key='SECRET',options=[]),dict(stem='Pick',options=['go','goes'],key='B')],
               original='private-source')
+    risky=base+'/'+str(uuid4())
+    assert t.put(risky,json=dict(data,questions=[dict(stem='Read. 答案是Ｂ')])).is_success
+    assert t.post(risky+'/publish',json={'revision':1}).status_code==422
     assert t.put(path,json=data).json()['revision']==1
     assert not s.get(base).json()
     assert s.get(path).status_code==403
@@ -309,7 +312,7 @@ def test_plan_filter(monkeypatch):
     import httpx
     report={'tip':'fallback','skills':[dict(skill='阅读',n=8,rate=50)],'name':'private-name'}
     monkeypatch.delenv('AI_KEY',raising=False)
-    assert advice(report)['text']=='fallback'
+    assert '阅读得分率 50%' in advice(report)['text']
     for k in ('AI_KEY','AI_MODEL','AI_CHAT_URL'):
         monkeypatch.setenv(k,'https://example.invalid')
     def mock(url,**kwargs):
@@ -423,3 +426,32 @@ def test_messages(db):
     assert p.get(path).json()[0]['status']=='approved'
     query(db,'DELETE FROM guardians')
     assert p.get(path).status_code==403
+
+
+def test_ai_checks(db,monkeypatch):
+    import httpx
+    from papers import parse,recognize
+    from fastapi import HTTPException
+    path='admin/ai'
+    for role in ('teacher','parent','student'):
+        c=client(role)
+        assert c.get(path).status_code==403 and c.post(path+'/test').status_code==403
+    a=client('admin')
+    monkeypatch.setenv('AI_KEY','never-return-this')
+    monkeypatch.setenv('AI_MODEL','mock')
+    monkeypatch.setenv('AI_CHAT_URL','http://invalid')
+    assert not a.get(path).json()['ready']
+    monkeypatch.setenv('AI_CHAT_URL','https://example.invalid')
+    assert a.get(path).json()['ready'] and 'never-return-this' not in a.get(path).text
+    def stub(url,**kw):
+        return httpx.Response(200,request=httpx.Request('POST',url),json={'choices':[{'message':{'content':payload}}]})
+    monkeypatch.setattr(httpx,'post',stub)
+    payload='{"ok":true,"extra":"private"}'
+    assert a.post(path+'/test').json()=={'ok':True}
+    payload='[]'
+    assert a.post(path+'/test').status_code==502
+    payload='{"questions":[{"stem":"Test","options":["a","b Answer: B"]}]}'
+    with pytest.raises(HTTPException):
+        recognize('Test')
+    rows=parse('（1） Hi (A) Hello (B) Bye\n(2) We ___ friends.')
+    assert rows[0]['options']==['Hello','Bye'] and rows[1]['kind']=='blank'

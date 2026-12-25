@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReadCheck from "./ReadCheck.vue"
 import {computed,ref,onBeforeUnmount,watch} from 'vue'
 import {Volume2,Mic,Pause,ChevronLeft,ChevronRight,Upload,BookOpen} from 'lucide-vue-next'
 type Item={id:string,filename:string,published:boolean,revision:number,position:number|null}
@@ -200,6 +201,7 @@ async function ask(){
 <button v-if="!recording" @click="run(record)"><Mic/>{{clip?'重新录制':'开始录音'}}</button>
 <button v-else @click="stopRecord">停止录音</button>
 <audio v-if="clip&&!recording" :src="clip" controls/></div>
+<ReadCheck v-if="!recording&&!speaking" :key="idx+accent" :text="page.text" :accent="accent"/>
 </div>
 <aside><div class="line"><img src="/fox.png" alt="卡通老师小禾" :class="{talk:speaking&&!paused,listen:recording,think:asking}"><b>小禾老师</b><small>{{status}}</small></div>
 <p class="script">{{page.script||'听一遍，再试着自己读一遍吧。'}}</p>

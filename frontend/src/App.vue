@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AiStatus from "./AiStatus.vue"
 import Messages from "./Messages.vue"
 import Classroom from "./Classroom.vue"
 import Insights from "./Insights.vue"
@@ -77,6 +78,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <main v-else>
 <small>{{me.institution}}　 /　{{roles[me.role]}}端</small>
 <h2>{{me.name}}，你好</h2>
+<AiStatus v-if="admin" :api="api"/>
 <p>{{admin?'选择班级，为任课教师分配权限。':me.role==='parent'?'已绑定孩子：'+(me.people.map(x=>x.name).join('、')||'暂无'):'我的班级'}} <button :disabled="busy" @click="run(refresh)">刷新</button></p>
 <div class="tabs"><button v-for="r in me.rooms" :key="r.id" :disabled="busy" :class="{active:r.id===room}" @click="canLeave()&&run(()=>select(r.id))"><School/>{{r.name}}</button></div>
 <div class="tabs" v-if="room&&(me.role==='student'||me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))">
