@@ -1,0 +1,368 @@
+import hashlib
+import secrets
+import os
+from uuid import UUID
+from fastapi import FastAPI, HTTPException, Request, Response, Depends
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated, Literal
+from datetime import date
+from urllib.parse import quote
+from sqlalchemy.exc import IntegrityError
+from argon2.exceptions import VerifyMismatchError
+from db import engine, query, hasher, root
+
+app=FastAPI(title='青禾英语',docs_url=None,redoc_url=None)
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request,exc):
+    return JSONResponse({"detail":"请检查输入内容"},422)
+
+api='/api/v1'
+dummy=hasher.hash(secrets.token_hex())
+permissions=['view','publish','grade','record','edit','export','approve','teach','enroll']
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+@app.middleware('http')
+async def guard(request:Request,call_next):
+    if request.method not in ('GET','HEAD') and request.headers.get('X-Qinghe')!='1':
+        return JSONResponse({'detail':'请求来源无效'},403)
+    response=await call_next(request)
+    response.headers['Cache-Control']='no-store'
+    response.headers['X-Frame-Options']='DENY'
+    return response
+
+def connection():
+    with engine.begin() as db:
+        yield db
+DB=Depends(connection)
+
+def current(request:Request,db=DB):
+    m=query(db,'''SELECT m.id,m.org,m.role,m.account,u.name,o.name institution
+      FROM sessions s JOIN members m ON s.member=m.id JOIN users u ON u.id=m.account
+      JOIN organizations o ON m.org=o.id WHERE s.token_hash=:t AND m.active AND s.expires>now()''',
+      t=digest(request.cookies.get('sid',''))).first()
+    if not m:
+        raise HTTPException(401,'请重新登录')
+    return m
+ME=Depends(current)
+
+class Credentials(BaseModel):
+    login:str=Field(min_length=1,max_length=80)
+    password:str=Field(min_length=1,max_length=128)
+
+@app.post(api+'/auth/login')
+def login(body:Credentials,response:Response,request:Request,db=DB):
+    key=body.login.strip()
+    query(db,"DELETE FROM failures WHERE since<now()-interval '10 minutes'")
+    if query(db,'SELECT 1 FROM failures WHERE login=:l AND attempts>=8',l=key).first():
+        return JSONResponse({'detail':'尝试过多，请稍后重试'},429)
+    row=query(db,'''SELECT m.id,u.password_hash FROM users u JOIN members m ON m.account=u.id
+       WHERE u.login=:l AND m.active ORDER BY m.id LIMIT 1''',l=key).first()
+    try:
+        hasher.verify(row.password_hash if row else dummy,body.password)
+    except VerifyMismatchError:
+        query(db,'INSERT INTO failures(login) VALUES(:l) ON CONFLICT(login) DO UPDATE SET attempts=failures.attempts+1',l=key)
+        return JSONResponse({'detail':'账号或密码不正确'},401)
+    query(db,'DELETE FROM failures WHERE login=:l',l=key)
+    token=secrets.token_urlsafe(32)
+    query(db,'DELETE FROM sessions WHERE token_hash=:t OR expires<=now()',t=digest(request.cookies.get('sid','')))
+    query(db,'INSERT INTO sessions(token_hash,member) VALUES(:t,:m)',t=digest(token),m=row.id)
+    response.set_cookie('sid',token,max_age=28800,httponly=True,samesite='strict',secure=bool(os.getenv('CODESPACES')) or request.url.scheme=='https')
+    return {'ok':True}
+
+@app.post(api+'/auth/logout')
+def logout(request:Request,response:Response,db=DB):
+    query(db,'DELETE FROM sessions WHERE token_hash=:t',t=digest(request.cookies.get('sid','')))
+    response.delete_cookie('sid')
+    return {'ok':True}
+
+class Password(BaseModel):
+    current:str=Field(max_length=128)
+    new:str=Field(min_length=10,max_length=128)
+
+@app.put(api+'/me/password')
+def change(body:Password,m=ME,db=DB):
+    h=query(db,'SELECT password_hash FROM users WHERE id=:u FOR UPDATE',u=m.account).one().password_hash
+    try:
+        hasher.verify(h,body.current)
+    except VerifyMismatchError:
+        raise HTTPException(400,'当前密码不正确')
+    query(db,'UPDATE users SET password_hash=:h WHERE id=:u',h=hasher.hash(body.new),u=m.account)
+    query(db,'DELETE FROM sessions WHERE member IN (SELECT id FROM members WHERE account=:u)',u=m.account)
+    return {'ok':True}
+
+@app.get(api+'/me')
+def me(m=ME,db=DB):
+    people=[]
+    if m.role=='admin':
+        people=query(db,'''SELECT m.id,u.name,m.role FROM members m JOIN users u ON m.account=u.id
+          WHERE m.org=:o AND m.active ORDER BY m.role,u.name''',o=m.org).all()
+    if m.role=='parent':
+        people=query(db,'''SELECT m.id,u.name,m.role FROM guardians g JOIN members m ON m.id=g.child
+          JOIN users u ON m.account=u.id WHERE g.parent=:p AND m.active''',p=m.id).all()
+    return dict(m,people=people,rooms=rooms(m,db))
+
+def rooms(m,db):
+    return query(db,'''SELECT c.id,c.name,a.permissions FROM classes c
+      LEFT JOIN access a ON a.room=c.id AND a.member=:m
+      WHERE c.org=:o AND (:role='admin' OR (:role='student' AND a.member IS NOT NULL)
+      OR (:role='teacher' AND 'view'=ANY(a.permissions))
+      OR EXISTS(SELECT 1 FROM guardians g JOIN access x ON x.member=g.child
+        JOIN members child ON child.id=g.child WHERE child.active AND x.room=c.id AND g.parent=:m))
+      ORDER BY c.name''',o=m.org,m=m.id,role=m.role).all()
+
+@app.get(api+'/classes/{room}')
+def detail(room:UUID,m=ME,db=DB):
+    if room not in [r.id for r in rooms(m,db)]:
+        raise HTTPException(403,'无权查看此班级')
+    return query(db,'''SELECT a.member,u.name,a.role,a.permissions FROM access a JOIN members x
+      ON x.id=a.member JOIN users u ON u.id=x.account WHERE x.active AND a.room=:r AND
+      (:role IN ('admin','teacher') OR a.role='teacher' OR a.member=:m OR
+       EXISTS(SELECT 1 FROM guardians WHERE parent=:m AND child=a.member)) ORDER BY a.role,u.name''',
+      r=room,m=m.id,role=m.role).all()
+
+class Grant(BaseModel):
+    teacher:UUID
+    permissions:list[str]
+
+@app.put(api+'/classes/{room}/staff')
+def grant(room:UUID,body:Grant,m=ME,db=DB):
+    if m.role!='admin':
+        raise HTTPException(403,'仅管理员可授权')
+    p=body.permissions
+    if set(p)-set(permissions) or (p and 'view' not in p):
+        raise HTTPException(422,'权限组合无效')
+    if not query(db,"""SELECT 1 FROM members m JOIN classes c ON m.org=c.org
+      WHERE m.org=:o AND m.active AND m.role='teacher' AND m.id=:t AND c.id=:r""",
+      o=m.org,t=body.teacher,r=room).first():
+        raise HTTPException(404,'班级或教师不存在')
+    if p:
+        query(db,"""INSERT INTO access VALUES(:o,:r,:t,'teacher',:p)
+          ON CONFLICT(room,member) DO UPDATE SET permissions=excluded.permissions""",o=m.org,r=room,t=body.teacher,p=p)
+    else:
+        query(db,'DELETE FROM access WHERE room=:r AND member=:t',r=room,t=body.teacher)
+    query(db,"INSERT INTO audit(actor,action,target) VALUES(:a,'staff',:t)",a=m.id,t=f'{room}/{body.teacher}/{p}')
+    return {'ok':True}
+
+Name=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=90)]
+
+def require(ok):
+    if not ok:
+        raise HTTPException(403,'没有此操作权限')
+
+def admin(m):
+    require(m.role=='admin')
+
+def manage(db,m,room,permission='publish'):
+    r=next((x for x in rooms(m,db) if x.id==room),None)
+    require(r and (m.role=='admin' or (m.role=='teacher' and permission in r.permissions)))
+
+def audit(db,m,action,target):
+    query(db,'INSERT INTO audit(actor,action,target) VALUES(:m,:a,:t)',m=m.id,a=action,t=str(target))
+
+@app.exception_handler(IntegrityError)
+async def conflict(request,exc):
+    return JSONResponse({'detail':'记录重复或关联无效，请刷新后检查'},409)
+
+class Account(BaseModel):
+    login:Annotated[str,StringConstraints(pattern=r'^[a-zA-Z0-9_.-]{3,48}$')]
+    name:Name
+    role:Literal['student','parent','teacher']
+
+@app.post(api+'/members')
+def create_accounts(records:Annotated[list[Account],Field(min_length=1,max_length=100)],m=ME,db=DB):
+    admin(m)
+    results=[]
+    for a in records:
+        password=secrets.token_urlsafe(12)
+        u=query(db,'''INSERT INTO users(login,name,password_hash) VALUES(:l,:n,:h)
+                 ON CONFLICT(login) DO NOTHING RETURNING id''',l=a.login,n=a.name,h=hasher.hash(password)).first()
+        if not u:
+            results.append(dict(login=a.login,status='账号已存在'))
+            continue
+        pending=a.role=='teacher'
+        query(db,'''INSERT INTO members(org,account,role,active,approval) VALUES(:o,:a,:r,:v,:s)''',
+              o=m.org,a=u.id,r=a.role,v=not pending,s='pending' if pending else 'approved')
+        audit(db,m,'create',u.id)
+        results.append(dict(login=a.login,password=password,status='待审核' if pending else '已创建'))
+    return results
+
+class Decision(BaseModel):
+    approve:bool
+
+@app.patch(api+'/teachers/{teacher}')
+def decide_teacher(teacher:UUID,body:Decision,m=ME,db=DB):
+    admin(m)
+    row=query(db,"""UPDATE members SET active=:a,approval=:s WHERE org=:o AND id=:t
+           AND role='teacher' AND approval='pending' RETURNING id""",a=body.approve,
+           s='approved' if body.approve else 'rejected',o=m.org,t=teacher).first()
+    if not row:
+        raise HTTPException(409,'申请已处理或不存在')
+    audit(db,m,'teacher:'+str(body.approve),teacher)
+    return {'ok':True}
+
+class ClassName(BaseModel):
+    name:Name
+
+@app.post(api+'/classes')
+def create_room(body:ClassName,m=ME,db=DB):
+    admin(m)
+    return query(db,'INSERT INTO classes(org,name) VALUES(:o,:n) RETURNING id',o=m.org,n=body.name).one()
+
+@app.patch(api+'/classes/{room}')
+def rename(room:UUID,body:ClassName,m=ME,db=DB):
+    admin(m)
+    manage(db,m,room)
+    query(db,'UPDATE classes SET name=:n WHERE id=:r',n=body.name,r=room)
+    return {'ok':True}
+
+@app.post(api+'/invites')
+def invite(room:UUID|None=None,child:UUID|None=None,m=ME,db=DB):
+    if bool(room)==bool(child):
+        raise HTTPException(422,'请选择班级或孩子')
+    if room:
+        manage(db,m,room,'enroll')
+    else:
+        admin(m)
+        require(query(db,"SELECT id FROM members WHERE org=:o AND id=:c AND role='student' AND active",o=m.org,c=child).first())
+    code=secrets.token_hex(6)
+    query(db,'INSERT INTO invites(digest,org,room,child,issuer) VALUES(:d,:o,:r,:c,:m)',
+          d=digest(code),o=m.org,r=room,c=child,m=m.id)
+    return {'code':code}
+
+class Code(BaseModel):
+    code:Name
+
+@app.post(api+'/requests')
+def apply(body:Code,m=ME,db=DB):
+    item=query(db,"""UPDATE invites SET applicant=:m,status='pending' WHERE digest=:d AND org=:o
+         AND status='unused' AND expires>now() AND ((room IS NOT NULL AND :role='student')
+         OR (child IS NOT NULL AND :role='parent')) RETURNING room,child""",
+         m=m.id,d=digest(body.code.lower()),o=m.org,role=m.role).first()
+    if not item:
+        raise HTTPException(422,'邀请码无效、已使用或已过期')
+    return {'ok':True}
+
+@app.patch(api+'/requests/{key}')
+def decide(key:str,body:Decision,m=ME,db=DB):
+    x=query(db,"SELECT * FROM invites WHERE org=:o AND digest=:d AND status='pending' FOR UPDATE",
+            o=m.org,d=key).first()
+    if not x:
+        raise HTTPException(409,'申请已处理或不存在')
+    if x.room:
+        manage(db,m,x.room,'enroll')
+        if body.approve:
+            query(db,"INSERT INTO access VALUES(:o,:r,:a,'student','{}') ON CONFLICT DO NOTHING",o=m.org,r=x.room,a=x.applicant)
+    else:
+        admin(m)
+        if body.approve:
+            query(db,'INSERT INTO guardians(org,parent,child) VALUES(:o,:a,:c) ON CONFLICT DO NOTHING',o=m.org,a=x.applicant,c=x.child)
+    query(db,'UPDATE invites SET status=:s WHERE digest=:d',s='approved' if body.approve else 'rejected',d=key)
+    audit(db,m,'request:'+str(body.approve),key)
+    return {'ok':True}
+
+@app.get(api+'/office')
+def office(m=ME,db=DB):
+    pending=[]
+    if m.role=='admin':
+        pending=query(db,"""SELECT x.id,u.name,u.login FROM members x JOIN users u ON x.account=u.id
+              WHERE x.org=:o AND x.approval='pending'""",o=m.org).all()
+    requests=query(db,"""SELECT i.digest,i.status,u.name,u.login,c.name room,CASE WHEN :admin OR i.status='approved' THEN k.name ELSE '待核验学生' END child FROM invites i
+        JOIN members x ON x.id=i.applicant JOIN users u ON u.id=x.account
+        LEFT JOIN classes c ON c.id=i.room LEFT JOIN members s ON s.id=i.child LEFT JOIN users k ON k.id=s.account
+        WHERE i.org=:o AND (i.applicant=:m OR (i.status='pending' AND (:admin OR EXISTS(
+        SELECT 1 FROM access a WHERE a.room=i.room AND a.member=:m AND 'enroll'=ANY(a.permissions)
+        AND 'view'=ANY(a.permissions)))))""",o=m.org,m=m.id,admin=m.role=='admin').all()
+    return dict(pending=pending,requests=requests)
+
+class Lesson(BaseModel):
+    unit:Name
+    title:Name
+
+class Book(BaseModel):
+    title:Name
+    edition:Name
+    lessons:Annotated[list[Lesson],Field(min_length=1,max_length=300)]
+
+@app.post(api+'/books')
+def create_book(body:Book,m=ME,db=DB):
+    require(m.role=='teacher')
+    book=query(db,'INSERT INTO books(org,owner,title,edition) VALUES(:o,:m,:t,:e) RETURNING id',
+               o=m.org,m=m.id,t=body.title,e=body.edition).one()
+    for i,l in enumerate(body.lessons):
+        query(db,'INSERT INTO lessons(book,position,unit,title) VALUES(:b,:i,:u,:t)',b=book.id,i=i,u=l.unit,t=l.title)
+    return book
+
+def own(db,m,book):
+    require(query(db,'SELECT id FROM books WHERE id=:b AND owner=:m AND org=:o',b=book,m=m.id,o=m.org).first())
+
+@app.get(api+'/books')
+def books(m=ME,db=DB):
+    require(m.role=='teacher')
+    return query(db,'''SELECT b.id,b.title,b.edition,f.filename FROM books b LEFT JOIN materials f ON b.id=f.book
+      WHERE b.owner=:m ORDER BY b.title''',m=m.id).all()
+
+@app.put(api+'/books/{book}/file')
+async def upload(book:UUID,filename:Name,request:Request,m=ME,db=DB):
+    own(db,m,book)
+    data=bytearray()
+    async for part in request.stream():
+        if len(data)+len(part)>16777216:
+            raise HTTPException(413,'教材不能超过 16 MB')
+        data.extend(part)
+    formats={'pdf':b'%PDF-','docx':b'PK','pptx':b'PK','ppt':bytes.fromhex('d0cf11e0'),'jpg':b'\xff\xd8','png':b'\x89PNG'}
+    ext=filename.lower().split('.')[-1]
+    if ext not in formats or not data.startswith(formats[ext]) or '/' in filename or chr(92) in filename:
+        raise HTTPException(422,'文件类型或文件头不匹配')
+    query(db,'''INSERT INTO materials VALUES(:b,:n,:d) ON CONFLICT(book) DO UPDATE SET
+          filename=excluded.filename,content=excluded.content''',b=book,n=filename,d=bytes(data))
+    return {'ok':True}
+
+@app.get(api+'/books/{book}/file')
+def download(book:UUID,m=ME,db=DB):
+    own(db,m,book)
+    row=query(db,'SELECT * FROM materials WHERE book=:b',b=book).first()
+    if not row:
+        raise HTTPException(404,'未上传')
+    return Response(bytes(row.content),media_type='application/octet-stream',
+        headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(row.filename)})
+
+@app.put(api+'/classes/{room}/books/{book}')
+def assign(room:UUID,book:UUID,m=ME,db=DB):
+    manage(db,m,room)
+    own(db,m,book)
+    query(db,'INSERT INTO class_books VALUES(:o,:r,:b) ON CONFLICT DO NOTHING',o=m.org,r=room,b=book)
+    return {'ok':True}
+
+@app.get(api+'/classes/{room}/progress')
+def progress(room:UUID,m=ME,db=DB):
+    require(any(x.id==room for x in rooms(m,db)))
+    return query(db,'''SELECT b.title book,b.edition,l.id,l.unit,l.title,p.taught FROM class_books a
+        JOIN books b ON b.id=a.book JOIN lessons l ON l.book=b.id LEFT JOIN progress p ON p.lesson=l.id AND p.room=a.room
+        WHERE a.room=:r ORDER BY b.title,b.edition,b.id,l.position''',r=room).all()
+
+@app.put(api+'/classes/{room}/progress/{lesson}')
+def teach(room:UUID,lesson:UUID,taught:date,m=ME,db=DB):
+    require(m.role=='teacher')
+    manage(db,m,room,'teach')
+    result=query(db,'''INSERT INTO progress SELECT a.room,a.book,l.id,:m,:t FROM class_books a
+       JOIN lessons l ON a.book=l.book WHERE a.room=:r AND l.id=:l
+       ON CONFLICT(room,lesson) DO UPDATE SET teacher=:m,taught=:t RETURNING lesson''',
+       r=room,l=lesson,m=m.id,t=taught).first()
+    if not result:
+        raise HTTPException(404,'该班未选用此课程')
+    return {'ok':True}
+
+import papers
+app.include_router(papers.routes(ME,DB,manage,require))
+import grading
+app.include_router(grading.routes(ME,DB,manage,require,audit))
+import insights
+app.include_router(insights.routes(ME,DB,manage,require,audit))
+import classroom
+app.include_router(classroom.routes(ME,DB,manage,require,audit))
+app.mount('/',StaticFiles(directory=root/'frontend/dist',html=True,check_dir=False))

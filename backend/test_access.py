@@ -1,0 +1,387 @@
+import pytest
+from fastapi.testclient import TestClient
+from main import app, connection
+from db import engine,seed,query,apply_migrations
+
+@pytest.fixture
+def db():
+    with engine.connect() as conn:
+        tx=conn.begin()
+        conn.exec_driver_sql('CREATE SCHEMA test_identity')
+        conn.exec_driver_sql('SET LOCAL search_path TO test_identity')
+        apply_migrations(conn)
+        seed(conn,'local-fixture')
+        app.dependency_overrides[connection]=lambda:conn
+        try:
+            yield conn
+        finally:
+            app.dependency_overrides.clear()
+            tx.rollback()
+
+def client(role):
+    c=TestClient(app,base_url='https://testserver/api/v1/',headers={'X-Qinghe':'1'})
+    assert c.post('auth/login',json={'login':role,'password':'local-fixture'}).status_code==200
+    return c
+
+def test_roles(db):
+    for role in ['admin','teacher','parent','student']:
+        c=client(role)
+        me=c.get('me').json()
+        assert me['role']==role and len(me['rooms'])==(2 if role=='admin' else 1)
+        assert 'password' not in str(me)
+        assert c.post('auth/logout').is_success and c.get('me').status_code==401
+
+def test_access(db):
+    a,t,s,p,o=[client(x) for x in ['admin','teacher','student','parent','other_admin']]
+    room=t.get('me').json()['rooms'][0]['id']
+    second=client('student2').get('me').json()['rooms'][0]['id']
+    for c in [t,s,p]:
+        assert c.get('classes/'+second).status_code==403
+    assert o.get('classes/'+room).status_code==403
+    grant='classes/'+room+'/staff'
+    data={'teacher':t.get('me').json()['id'],'permissions':[]}
+    assert s.put(grant,json=data).status_code==403
+    assert o.put(grant,json=data).status_code==404
+    assert a.put(grant,json=data).is_success
+    assert t.get('classes/'+room).status_code==403
+    assert a.put(grant,json=dict(data,permissions=['view'])).is_success
+    assert t.get('classes/'+room).is_success
+    query(db,'DELETE FROM guardians')
+    assert p.get('classes/'+room).status_code==403
+
+def test_password(db):
+    a,b=client('student'),client('student')
+    assert a.put('me/password',json={'current':'local-fixture','new':'replacement-key'}).is_success
+    assert a.get('me').status_code==b.get('me').status_code==401
+
+def test_errors(db):
+    c=TestClient(app)
+    assert c.post('/api/v1/auth/login').status_code==403
+    for i in range(9):
+        assert c.post('/api/v1/auth/login',json={'login':'admin','password':'wrong'},headers={'X-Qinghe':'1'}).status_code==(401 if i<8 else 429)
+
+def test_office(db):
+    a,t,s,p=[client(x) for x in ['admin','teacher','student2','parent']]
+    batch=[dict(login='newteacher',name='李老师',role='teacher')]
+    made=a.post('members',json=batch).json()[0]
+    assert 'password' not in a.post('members',json=batch).json()[0]
+    creds=dict(login='newteacher',password=made['password'])
+    assert s.post('auth/login',json=creds).status_code==401
+    pending=a.get('office').json()['pending'][0]
+    assert a.patch('teachers/'+pending['id'],json={'approve':True}).is_success
+    assert a.post('auth/login',json=creds).is_success
+    a=client('admin')
+    room=a.post('classes',json={'name':'测试班'}).json()['id']
+    assert a.patch('classes/'+room,json={'name':'三班'}).is_success
+    assert a.put('classes/'+room+'/staff',json={'teacher':t.get('me').json()['id'],'permissions':['view','enroll']}).is_success
+    code=t.post('invites?room='+room).json()
+    assert p.post('requests',json=code).status_code==422
+    assert s.post('requests',json=code).is_success
+    assert s.post('requests',json=code).status_code==422
+    assert s.get('classes/'+room).status_code==403
+    path='requests/'+t.get('office').json()['requests'][0]['digest']
+    assert t.patch(path,json={'approve':True}).is_success
+    assert t.patch(path,json={'approve':True}).status_code==409
+    assert s.get('classes/'+room).is_success
+    code=a.post('invites?child='+s.get('me').json()['id']).json()
+    assert p.post('requests',json=code).is_success
+    path='requests/'+a.get('office').json()['requests'][0]['digest']
+    assert t.patch(path,json={'approve':True}).status_code==403
+    assert a.patch(path,json={'approve':True}).is_success
+    assert len(p.get('me').json()['people'])==2
+
+def test_progress(db):
+    t,s,p=[client(x) for x in ['teacher','student','parent']]
+    room='classes/'+t.get('me').json()['rooms'][0]['id']
+    book=t.post('books',json=dict(title='英语',edition='一',lessons=[dict(unit='U1',title='Hello')])).json()['id']
+    path='books/'+book+'/file'
+    assert t.put(path+'?filename=a.pdf',content=b'bad').status_code==422
+    assert t.put(path+'?filename=a.pdf',content=b'%PDF-test').is_success
+    assert t.get(path).content==b'%PDF-test'
+    assert s.get(path).status_code==403
+    assert client('other_teacher').get(path).status_code==403
+    assert t.put(room+'/books/'+book).is_success
+    l=s.get(room+'/progress').json()[0]
+    url=room+'/progress/'+l['id']+'?taught=2026-01-02'
+    assert s.put(url).status_code==403
+    assert t.put(url).is_success
+    assert p.get(room+'/progress').json()[0]['taught']=='2026-01-02'
+
+def test_paper_lifecycle(db):
+    from datetime import datetime,timezone,timedelta
+    from uuid import uuid4
+    t,s,p=[client(x) for x in ['teacher','student','parent']]
+    room=t.get('me').json()['rooms'][0]['id']
+    base='classes/'+room+'/papers'
+    path=base+'/'+str(uuid4())
+    now=datetime.now(timezone.utc)
+    data=dict(title='Unit 4',category='课堂测试',opens=now.isoformat(),due=(now+timedelta(days=1)).isoformat(),
+              questions=[dict(stem='Read',key='SECRET',options=[]),dict(stem='Pick',options=['go','goes'],key='B')],
+              original='private-source')
+    assert t.put(path,json=data).json()['revision']==1
+    assert not s.get(base).json()
+    assert s.get(path).status_code==403
+    assert s.post(path+'/publish',json={'revision':1}).status_code==403
+    assert t.post(path+'/publish',json={'revision':1}).json()['count']==1
+    assert t.put(path,json=dict(data,revision=1)).status_code==409
+    assert p.get(path).status_code==403
+    assert client('student2').get(path).status_code==403
+    assert client('other_teacher').get(path).status_code==403
+    assert t.get(path).json()['keys'][0]=='SECRET'
+    r=s.get(path)
+    assert r.is_success and 'SECRET' not in r.text and 'private-source' not in r.text and '"key"' not in r.text
+    assert s.put(path+'/draft',json=dict(revision=0,answers={'1':'D'})).status_code==422
+    draft=dict(revision=0,answers={'0':'test','1':'A'})
+    assert s.put(path+'/draft',json=draft).json()['revision']==1
+    assert s.put(path+'/draft',json=draft).status_code==409
+    assert s.get(path).json()['answers']==draft['answers']
+    r=s.post(path+'/submit',json={'revision':1}).json()
+    assert r['receipt'] and r==s.post(path+'/submit',json={'revision':1}).json()
+    assert s.put(path+'/draft',json=dict(draft,revision=1)).status_code==409
+    path=base+'/'+str(uuid4())
+    assert t.put(path,json=data).is_success
+    assert t.post(path+'/publish',json={'revision':1}).is_success
+    query(db,"UPDATE papers SET opens=now()-interval '2 days',due=now()-interval '1 day'")
+    assert s.put(path+'/draft',json=draft).status_code==409
+    assert s.post(path+'/submit',json={'revision':0}).status_code==409
+
+def test_parser_and_model(monkeypatch):
+    from papers import parse,recognize
+    from fastapi import HTTPException
+    import httpx
+    result=parse('1. Test\nA. tea   B. milk\n2. Write\n答案：1. B')
+    assert len(result)==2 and result[0]['key']=='B' and result[1]['options']==[]
+    monkeypatch.delenv('AI_KEY',raising=False)
+    with pytest.raises(HTTPException) as exc:
+        recognize('text')
+    assert exc.value.status_code==503
+    for k,v in dict(AI_KEY='mock',AI_MODEL='mock',AI_CHAT_URL='https://mock.invalid').items():
+        monkeypatch.setenv(k,v)
+    def mock(url,**kwargs):
+        return httpx.Response(200,request=httpx.Request('POST',url),json={'choices':[
+            {'message':{'content':'{"questions":[{"stem":"Write"}]}'}}]})
+    monkeypatch.setattr(httpx,'post',mock)
+    assert recognize('text')['questions'][0]['stem']=='Write'
+
+def test_review_versions_and_photos(db):
+    from datetime import datetime,timezone,timedelta
+    from uuid import uuid4
+    from PIL import Image
+    import io
+    t,s,p,other=[client(x) for x in ['teacher','student','parent','student2']]
+    me=t.get('me').json()
+    room='classes/'+me['rooms'][0]['id']
+    sid=s.get('me').json()['id']
+    paper=str(uuid4())
+    path=room+'/papers/'+paper
+    base=room+'/grading'
+    grade=base+'/'+paper
+    review=grade+'/reviews/'+sid
+    now=datetime.now(timezone.utc)
+    data=dict(title='纸质与在线',category='课后作业',opens=now.isoformat(),due=(now+timedelta(days=1)).isoformat(),
+              questions=[dict(stem='A',options=['a','b'],key='B'),dict(stem='B',kind='blank',key='run|runs'),
+                         dict(stem='C',kind='spelling',key='book'),dict(stem='D',kind='photo',key='private')])
+    assert t.put(path,json=data).is_success
+    assert t.post(path+'/publish',json={'revision':1}).is_success
+    assert s.post(path+'/submit',json={'revision':0}).status_code==422
+    assert s.post(grade+'/photos/3',content=b'not image').status_code==422
+    stream=io.BytesIO()
+    Image.new('RGB',(100,90),'white').save(stream,'PNG')
+    file=grade+'/photos/'+s.post(grade+'/photos/3',content=stream.getvalue()).json()['id']
+    assert t.get(file).status_code==403
+    assert s.put(path+'/draft',json=dict(revision=0,answers={'0':'A','1':'RUNS','2':'Book'})).is_success
+    assert s.post(path+'/submit',json={'revision':1}).is_success
+    assert s.delete(file).status_code==403
+    assert s.post(grade+'/photos/3',content=stream.getvalue()).status_code==403
+    assert t.get(file).is_success
+    for c in [p,other,client('other_teacher')]:
+        assert c.get(file).status_code==403
+    assert t.get(review).json()['automatic']==[0,5,5,None]
+    assert s.get(review).status_code==403
+    assert t.put(review,json=dict(version=0,scores=[0,5,5,6])).status_code==422
+    body=dict(version=0,scores=[0,5,5,3])
+    assert t.put(review,json=body).json()['total']==13
+    assert t.put(review,json=body).status_code==409
+    assert not s.get(base).json() and not p.get(base).json()
+    assert t.post(review+'/release?version=1').is_success
+    assert p.get(base).json()[0]['total']==13
+    # The same family can belong to multiple classes. Scores must stay in the selected class.
+    second=other.get('me').json()['rooms'][0]['id']
+    query(db,"INSERT INTO access SELECT org,id,:s,'student','{}' FROM classes WHERE id=:r",
+          s=sid,r=second)
+    assert len(p.get('me').json()['rooms'])==2
+    for viewer in (p,s):
+        assert viewer.get('classes/'+second+'/grading').json()==[]
+        assert viewer.get(base).json()[0]['maximum']==20
+    assert s.get('classes/'+second+'/grading/answers').json()==[]
+
+    assert not s.get(base+'/answers').json()
+    assert p.get(base+'/answers').status_code==403
+    assert t.put(grade+'/visibility?visible=true').is_success
+    assert s.get(base+'/answers').json()[0]['keys'][-1]=='private'
+    assert t.put(grade+'/visibility?visible=false').is_success
+    assert not s.get(base+'/answers').json()
+    body=dict(version=1,scores=[0,5,5,5])
+    assert t.put(review,json=body).status_code==422
+    assert t.put(review,json=dict(body,note='复核照片')).is_success
+    assert s.get(base).json()[0]['total']==13
+    assert t.post(review+'/release?version=1').status_code==409
+    assert t.post(review+'/release?version=2').is_success
+    assert p.get(base).json()[0]['total']==15
+    query(db,'DELETE FROM guardians')
+    assert p.get(base).json()==[]
+
+def test_suggestions(monkeypatch):
+    import httpx
+    from grading import suggest
+    from fastapi import HTTPException
+    for key in ('AI_MODEL','AI_KEY','AI_CHAT_URL'):
+        monkeypatch.setenv(key,'https://mock.invalid')
+    def stub(url,**kw):
+        return httpx.Response(200,request=httpx.Request('POST',url),json={'choices':[
+            {'message':{'content':'{"comment":"复核","score":3}'}}]})
+    monkeypatch.setattr(httpx,'post',stub)
+    assert suggest({'points':5},'','text',[]).score==3
+    assert suggest({'points':5},'','',[b'image']).score is None
+    with pytest.raises(HTTPException):
+        suggest({'points':2},'','',[])
+
+
+def test_insights(db):
+    from uuid import uuid4
+    from datetime import datetime, timezone, timedelta
+    t,s,p,other=[client(x) for x in ['teacher','student','parent','student2']]
+    me=t.get('me').json()
+    sid=s.get('me').json()['id']
+    room='classes/'+me['rooms'][0]['id']
+    base=room+'/insights'
+    person=base+'?student='+sid
+    for c in (s,p,other,client('other_teacher')):
+        assert c.get(base).status_code==403
+    assert other.get(person).status_code==403
+    assert t.get(base+'?output=xlsx').status_code==403
+    assert p.get(person+'&output=xlsx').status_code==403
+    assert s.get(person).json()['average'] is None
+    now=datetime.now(timezone.utc)
+    paper=str(uuid4())
+    path=room+'/papers/'+paper
+    data=dict(title='=1+2',category='单元测试',opens=(now-timedelta(days=8)).isoformat(),
+              due=(now+timedelta(days=1)).isoformat(),
+              questions=[dict(stem='Test '+str(i),key='secret-key') for i in range(5)])
+    assert t.put(path,json=data).is_success
+    assert t.post(path+'/publish',json={'revision':1}).is_success
+    topics=[t.post(base+'/topics',json={'name':n,'skill':'语法'}).json()['id'] for n in ['时态','过去时']]
+    for i in range(5):
+        assert t.put(base+'/tags/'+paper+'/'+str(i),json=topics if i<4 else topics[:1]).is_success
+    assert t.get(base+'/catalog').is_success
+    assert s.post(path+'/submit',json={'revision':0}).is_success
+    review=room+'/grading/'+paper+'/reviews/'+sid
+    assert t.put(review,json={'scores':[0]*5,'version':0}).is_success
+    assert t.get(base).json()['average']==0
+    assert p.get(person).json()['graded']==0
+    assert t.post(review+'/release?version=1').is_success
+    r=p.get(person)
+    assert 'secret-key' not in r.text and 'correct' not in r.text
+    j=r.json()
+    assert j['average']==0 and j['completion']==100 and j['accuracy']==0
+    assert j['skills'][1]['n']==5
+    assert [x['status'] for x in j['topics']]==['重点复习','样本不足']
+    assert p.get(person+'&days=7').json()['assigned']==0
+    assert p.get(person+'&output=pdf').content.startswith(b'%PDF')
+    query(db,"UPDATE access SET permissions=array_append(permissions,'export') WHERE member=:m",m=me['id'])
+    assert t.get(base+'?output=xlsx').content.startswith(b'PK')
+    log=base+'/corrections/'+paper+'/0'
+    assert s.post(log,json=dict(content='review')).status_code==403
+    assert t.put(room+'/grading/'+paper+'/visibility?visible=true').is_success
+    assert s.post(log,json=dict(content='review')).is_success
+    assert s.get(base+'/corrections').json()[0]['content']=='review'
+    assert p.get(base+'/corrections').status_code==403
+    assert t.put(review,json=dict(scores=[5]*5,version=1,note='fix')).is_success
+    assert t.get(base).json()['average']==100 and p.get(person).json()['average']==0
+    assert t.put(room+'/grading/'+paper+'/visibility?visible=false').is_success
+    assert s.get(base+'/corrections').json()==[]
+    query(db,'DELETE FROM guardians')
+    assert p.get(person+'&output=pdf').status_code==403
+
+
+def test_plan_filter(monkeypatch):
+    from insights import advice
+    import httpx
+    report={'tip':'fallback','skills':[dict(skill='阅读',n=8,rate=50)],'name':'private-name'}
+    monkeypatch.delenv('AI_KEY',raising=False)
+    assert advice(report)['text']=='fallback'
+    for k in ('AI_KEY','AI_MODEL','AI_CHAT_URL'):
+        monkeypatch.setenv(k,'https://example.invalid')
+    def mock(url,**kwargs):
+        assert 'private-name' not in str(kwargs)
+        return httpx.Response(200,request=httpx.Request('POST',url),json={'choices':[
+            {'message':{'content':'{"skill":"阅读","days":4,"extra":"answer"}'}}]})
+    monkeypatch.setattr(httpx,'post',mock)
+    text=advice(report)['text']
+    assert 'answer' not in text and '4 天' in text
+
+
+def test_classroom(db):
+    from io import BytesIO
+    from zipfile import ZipFile
+    t,s,p,other=[client(x) for x in ['teacher','student','parent','student2']]
+    room=t.get('me').json()['rooms'][0]['id']
+    base='classes/'+room+'/decks'
+    raw=BytesIO()
+    with ZipFile(raw,'w') as z:
+        z.writestr('ppt/presentation.xml','<p xmlns:r="urn:r"><sldIdLst><sldId r:id="a"/><sldId r:id="b"/><sldId r:id="c"/></sldIdLst></p>')
+        z.writestr('ppt/_rels/presentation.xml.rels','<rels><r Id="a" Target="slides/slide2.xml"/><r Id="b" Target="slides/slide1.xml"/><r Id="c" Target="slides/slide3.xml"/></rels>')
+        for i,title in enumerate(['Hidden text','Daily life','Answer key: A'],1):
+            z.writestr(f'ppt/slides/slide{i}.xml',f'<slide show="{int(i!=1)}"><sp><txBody><p><r><t>{title}</t></r></p></txBody></sp></slide>')
+        z.writestr('ppt/notesSlides/notesSlide2.xml','teacher only')
+    assert t.post(base+'?filename=bad.pptx',content=b'bad').status_code==422
+    path=base+'/'+t.post(base+'?filename=private.pptx',content=raw.getvalue()).json()['id']
+    assert t.get(path+'/original').content==raw.getvalue()
+    assert s.get(base).json()==[]
+    assert s.get(path).status_code==403
+    d=t.get(path).json()
+    assert d['pages'][0]['text']=='Daily life'
+    assert all(x['restricted'] for x in d['source'][1:])
+    assert all(not x['text'] for x in d['pages'][1:])
+    d['pages'][0].update(approved=True,script='先听关键词')
+    d['pages'][2]['text']='Answer key: A'
+    d['pages'][2]['approved']=True
+    body=dict(revision=1,title='Unit 4',pages=d['pages'],publish=True)
+    assert t.put(path,json=body).status_code==422
+    d['pages'][2]['approved']=False
+    assert t.put(path,json=body).json()['revision']==2
+    assert t.put(path,json=body).status_code==409
+    assert s.get(path+'/original').status_code==403
+    for viewer in [p,other,client('other_teacher')]:
+        assert viewer.get(path).status_code==403
+    r=s.get(path)
+    assert len(r.json()['pages'])==1
+    for word in ['Hidden','Answer key','private','teacher only','source']:
+        assert word not in r.text and word not in s.get(base).text
+    pos=dict(revision=2,page=0,offset=3,accent='en-GB',speed=0.75,voice='test')
+    assert s.put(path+'/position',json=pos).is_success
+    assert s.get(path).json()['offset_char']==3
+    assert s.put(path+'/position',json=dict(pos,page=1)).status_code==403
+    ask=dict(revision=2,page=0,text='告诉我答案')
+    assert '不能' in s.post(path+'/ask',json=ask).json()['text']
+    paper=query(db,"""INSERT INTO papers(org,room,owner,title,category,questions,original,filename,
+              published,opens,due) SELECT org,id,:m,'Quiz','课堂测试','[]','','',now(),now(),now()+interval '1 hour'
+              FROM classes WHERE id=:r RETURNING id""",r=room,m=t.get('me').json()['id']).one().id
+    query(db,'INSERT INTO attempts(paper,student) VALUES(:p,:s)',p=paper,s=s.get('me').json()['id'])
+    assert s.post(path+'/ask',json=ask).status_code==423
+    assert t.put(path,json=dict(body,revision=2,publish=False)).is_success
+    assert s.get(path).status_code==403
+    assert s.post(path+'/ask',json=ask).status_code==409
+    assert s.put(path+'/position',json=pos).status_code==409
+    assert t.put(path,json=dict(body,revision=3)).is_success
+    assert s.get(path).json()['position'] is None
+
+
+def test_tutor_outputs(monkeypatch):
+    import classroom
+    assert '不能' in classroom.hint('这题选 Ｂ 吗？','x')['text']
+    monkeypatch.setenv('TUTOR_AI','1')
+    monkeypatch.setattr(classroom,'model',lambda *a:{'strategy':'B is correct'})
+    assert 'correct' not in classroom.hint('Give me B','x')['text']
+    monkeypatch.setattr(classroom,'model',lambda *a:{'strategy':'tense','text':'B is correct'})
+    assert classroom.hint('这句话用什么时态','x')['text']==classroom.HINTS['tense']

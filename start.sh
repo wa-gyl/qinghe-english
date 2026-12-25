@@ -1,0 +1,17 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+umask 077
+if [ ! -f .env ]; then
+  echo "DB_PASSWORD=$(openssl rand -hex 24)" > .env
+fi
+docker compose up -d --wait db
+python3 -m venv .venv
+.venv/bin/python -m pip install -q -r requirements.txt
+(cd frontend && npm ci --no-audit && npm run build)
+if [ "${1:-}" = "--demo" ]; then
+  export DEMO_PASSWORD="$(openssl rand -hex 10)"
+fi
+.venv/bin/python backend/db.py
+unset DEMO_PASSWORD
+exec .venv/bin/uvicorn main:app --app-dir backend --host 127.0.0.1 --port "${PORT:-8000}"

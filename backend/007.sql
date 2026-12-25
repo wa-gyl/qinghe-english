@@ -1,0 +1,1 @@
+ALTER TABLE decks ADD COLUMN title text NOT NULL DEFAULT '英语课堂';

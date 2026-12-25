@@ -1,0 +1,121 @@
+<script setup lang="ts">
+import {ref,computed,watch} from 'vue'
+type Row=Record<string,string>
+const props=defineProps<{me:{role:string,people:{name:string,id:string,role:string}[],rooms:{id:string,name:string,permissions?:string[]}[]},room:string,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
+const emit=defineEmits(['reload'])
+const admin=props.me.role==='admin',teacher=props.me.role==='teacher'
+const base='classes/'+props.room
+const rights=computed(()=>props.me.rooms.find(x=>x.id===props.room)?.permissions??[])
+const pending=ref<Row[]>([]),requests=ref<Row[]>([]),progress=ref<Row[]>([]),books=ref<Row[]>([])
+const txt=ref(''),created=ref<Row[]>([]),roomName=ref(''),child=ref(''),code=ref(''),issued=ref('')
+const title=ref(''),edition=ref(''),lines=ref(''),file=ref<File>(),book=ref('')
+const lesson=ref(''),date=ref(new Date(Date.now()+28800000).toISOString().slice(0,10))
+const notice=ref(''),busy=ref(false)
+const roles:Record<string,string>={'学生':'student','教师':'teacher','家长':'parent'}
+const states:Record<string,string>={pending:'待审批',approved:'已通过',rejected:'已拒绝'}
+async function load(){
+ const data=await props.api('office')
+ requests.value=data.requests;pending.value=data.pending
+ if(props.room)progress.value=await props.api(base+'/progress')
+ if(teacher)books.value=await props.api('books')
+}
+async function perform(action:()=>Promise<unknown>,message='已保存',reload=false){
+ if(busy.value)return
+ busy.value=true;notice.value=''
+ try{
+  await action();notice.value=message
+  if(reload)emit('reload')
+  else await load()
+ }catch(e){notice.value=(e as Error).message}
+ finally{busy.value=false}
+}
+watch(()=>props.epoch,()=>load().catch(e=>notice.value=e.message),{immediate:true})
+async function importUsers(){
+ const rows=txt.value.trim().split(/\r?\n/).filter(Boolean).map(l=>{
+  const [login,name,role,...rest]=l.trim().split(/[,，\t]/).map(s=>s.trim())
+  if(!login||!name||!roles[role]||rest.length)throw Error('请按账号、姓名、身份三列输入')
+  return {login,name,role:roles[role]}
+ })
+ created.value=await props.api('members',rows);txt.value=''
+}
+async function issue(param:string){
+ issued.value=(await props.api('invites?'+param,{})).code
+}
+async function addBook(){
+ const lessons=lines.value.trim().split('\n').map(line=>{
+  const [unit,...titles]=line.split(/[,，]/)
+  return {unit,title:titles.join('，')}
+ })
+ book.value=(await props.api('books',{title:title.value,edition:edition.value,lessons})).id
+ title.value=edition.value=lines.value=''
+}
+function decide(path:string,approve:boolean){
+ perform(()=>props.api(path,{approve},'PATCH'),'已处理',true)
+}
+</script>
+<template>
+<div class="office">
+<h3>教务管理</h3>
+<div v-if="notice" role="status" @click="notice=''">{{notice}}　×</div>
+<fieldset :disabled="busy">
+<section v-if="admin">
+<h3>账号建档</h3>
+<p>每行一人，可从表格复制三列。支持教师、学生、家长，单次最多 100 人。</p>
+<textarea v-model="txt" placeholder="账号,姓名,身份&#10;lin01,林小雨,学生"></textarea>
+<button :disabled="!txt.trim()" @click="perform(importUsers,'已完成，请保存初始密码',true)">创建账号</button>
+<div v-if="created.length"><p>初始密码仅本次显示，请单独安全交付。</p>
+<p v-for="r in created">{{r.login}} · {{r.status}} <code>{{r.password}}</code></p>
+<button @click="created=[]">隐藏密码</button></div>
+</section>
+<section v-if="admin">
+<h3>班级设置</h3>
+<input v-model.trim="roomName" placeholder="输入新班级名称">
+<button :disabled="!roomName" @click="perform(()=>api('classes',{name:roomName}),'已创建',true)">新建班级</button>
+<button :disabled="!roomName||!room" @click="perform(()=>api(base,{name:roomName},'PATCH'),'已改名',true)">重命名当前班级</button>
+</section>
+<section v-if="admin||rights.includes('enroll')">
+<h3>发放邀请码</h3><p>单人单次使用，24 小时内有效。申请后仍需审核。</p>
+<button v-if="room" @click="perform(()=>issue('room='+room),'入班码已生成')">生成当前班入班码</button>
+<template v-if="admin">
+<select v-model="child"><option value="">请选择要绑定的学生</option><option v-for="s in me.people.filter(x=>x.role==='student')" :value="s.id">{{s.name}} · {{s.id.slice(0,6)}}</option></select>
+<button :disabled="!child" @click="perform(()=>issue('child='+child),'绑定码已生成')">生成家长绑定码</button></template>
+<h2 v-if="issued">{{issued}}</h2>
+</section>
+<section v-if="!teacher&&!admin"><h3>{{me.role==='student'?'加入班级':'绑定孩子'}}</h3>
+<input placeholder="输入机构发放的专属邀请码" v-model.trim="code"><button :disabled="!code" @click="perform(async()=>{await api('requests',{code});code=''},'已提交申请')">提交申请</button></section>
+<section><h3>{{teacher||admin?'待审核':'申请记录'}}</h3>
+<p v-if="!pending.length&&!requests.length">暂无记录</p>
+<div v-for="x in pending">教师 · {{x.name}}（{{x.login}}）
+<button @click="decide('teachers/'+x.id,true)">通过</button><button @click="decide('teachers/'+x.id,false)">拒绝</button></div>
+<div v-for="x in requests">{{x.name}}（{{x.login}}） · {{x.room?'入班 '+x.room:'绑定 '+x.child}}
+<template v-if="teacher||admin"><button @click="decide('requests/'+x.digest,true)">通过</button><button @click="decide('requests/'+x.digest,false)">拒绝</button></template>
+<small v-else>{{states[x.status]}}</small></div></section>
+<section v-if="teacher"><h3>新建教材</h3>
+<input placeholder="教材名称" v-model.trim="title"><input placeholder="版本" v-model.trim="edition">
+<textarea placeholder="每行一个课次，例如&#10;Unit 1,Hello&#10;Unit 1,My family" v-model="lines"></textarea>
+<button :disabled="!title||!edition||!lines.trim()" @click="perform(addBook,'教材已创建')">保存教材与课次</button></section>
+<section v-if="teacher"><h3>我的教材</h3>
+<select v-model="book"><option value="">选择教材</option><option v-for="x in books" :value="x.id">{{x.title}} · {{x.edition}}</option></select>
+<template v-if="book">
+<p>教师私有原件 · 最大 16 MB · 再次上传会替换原件</p>
+<input type="file" accept=".pdf,.docx,.ppt,.pptx,.jpg,.png" @change="file=($event.target as HTMLInputElement).files?.[0]">
+<button :disabled="!file" @click="perform(()=>api('books/'+book+'/file?filename='+encodeURIComponent(file!.name),file,'PUT'),'原件已保存')">上传原件</button>
+<a v-if="books.find(b=>b.id===book)?.filename" :href="'/api/v1/books/'+book+'/file'">下载原件</a>
+<button v-if="rights.includes('publish')" @click="perform(()=>api(base+'/books/'+book,{},'PUT'),'已关联当前班级')">当前班选用</button>
+</template></section>
+<section v-if="room"><h3>班级教学进度</h3>
+<p v-if="!progress.length">尚未关联教材</p>
+<template v-if="rights.includes('teach')&&progress.length">
+<select v-model="lesson"><option value="">请选择已授课次</option><option v-for="l in progress" :value="l.id">{{l.book}} · {{l.unit}} · {{l.title}}</option></select>
+<input type="date" v-model="date">
+<button :disabled="!date||!lesson" @click="perform(()=>api(base+'/progress/'+lesson+'?taught='+date,{},'PUT'),'进度已登记')">确认授课日期</button>
+</template>
+<p v-for="l in progress">{{l.book}} · {{l.edition}} · {{l.unit}} · {{l.title}}　<small>{{l.taught||'未授课'}}</small></p>
+</section>
+</fieldset></div>
+</template>
+<style scoped>
+.office{margin-top:34px}fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:18px;border:0;min-width:0;padding:0;margin:0}
+section{min-width:0;overflow-wrap:anywhere}textarea,input,select{width:100%;padding:12px;border:1px solid #c8dcd6;border-radius:9px;font:inherit;margin:5px 0;height:auto}textarea{height:108px}
+button,a{display:inline-flex;margin:9px 8px 5px 0;background:#ddf7ed;font-weight:600;font-size:14px}a{padding:10px;border-radius:9px;color:#006953}div[role=status]{position:sticky;top:10px;padding:14px;background:#19394c;color:white;border-radius:9px;z-index:1}
+</style>

@@ -1,0 +1,10 @@
+{
+  "name":"Qinghe English",
+  "image":"mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "features":{
+    "ghcr.io/devcontainers/features/node:1":{"version":"22"},
+    "ghcr.io/devcontainers/features/docker-in-docker:2":{}
+  },
+  "forwardPorts":[8000],
+  "portsAttributes":{"8000":{"label":"青禾英语","onAutoForward":"notify"},"55432":{"onAutoForward":"ignore"}}
+}
