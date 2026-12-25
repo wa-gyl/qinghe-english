@@ -56,6 +56,7 @@ async function mark(id:string,done:boolean){
  await props.api(base+'/study/'+id+'?done='+done,{},'PUT')
  await load()
 }
+defineExpose({data})
 </script>
 <template>
 <section class="insight" v-if="!teacher||rights.includes('grade')||rights.includes('publish')">

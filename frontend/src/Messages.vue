@@ -43,6 +43,7 @@ async function send(action:string,row?:Row){
  }catch(e){notice.value=(e as Error).message}
  finally{await load();busy.value=false}
 }
+defineExpose({count})
 </script>
 <template>
 <details class="inbox">

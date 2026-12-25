@@ -64,6 +64,7 @@ async function ai(i:number){
 function visible(p:Paper,i:number){
  return !wrong.value||(p.scores&&p.scores[i]<p.questions[i].points)
 }
+defineExpose({rows})
 </script>
 <template>
 <section class="grading">

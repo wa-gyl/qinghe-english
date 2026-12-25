@@ -52,6 +52,7 @@ async function addBook(){
 function decide(path:string,approve:boolean){
  perform(()=>props.api(path,{approve},'PATCH'),'已处理',true)
 }
+defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=>x.status==='pending').length)})
 </script>
 <template>
 <div class="office">
@@ -67,7 +68,7 @@ function decide(path:string,approve:boolean){
 <p v-for="r in created">{{r.login}} · {{r.status}} <code>{{r.password}}</code></p>
 <button @click="created=[]">隐藏密码</button></div>
 </section>
-<section v-if="admin">
+<section id="settings" v-if="admin">
 <h3>班级设置</h3>
 <input v-model.trim="roomName" placeholder="输入新班级名称">
 <button :disabled="!roomName" @click="perform(()=>api('classes',{name:roomName}),'已创建',true)">新建班级</button>
@@ -82,8 +83,9 @@ function decide(path:string,approve:boolean){
 <h2 v-if="issued">{{issued}}</h2>
 </section>
 <section v-if="!teacher&&!admin"><h3>{{me.role==='student'?'加入班级':'绑定孩子'}}</h3>
+<p v-if="me.role==='parent'">已绑定孩子：{{me.people.map(x=>x.name).join("、")||"暂无"}}</p>
 <input placeholder="输入机构发放的专属邀请码" v-model.trim="code"><button :disabled="!code" @click="perform(async()=>{await api('requests',{code});code=''},'已提交申请')">提交申请</button></section>
-<section><h3>{{teacher||admin?'待审核':'申请记录'}}</h3>
+<section id="reviews"><h3>{{teacher||admin?'待审核':'申请记录'}}</h3>
 <p v-if="!pending.length&&!requests.length">暂无记录</p>
 <div v-for="x in pending">教师 · {{x.name}}（{{x.login}}）
 <button @click="decide('teachers/'+x.id,true)">通过</button><button @click="decide('teachers/'+x.id,false)">拒绝</button></div>
@@ -103,7 +105,7 @@ function decide(path:string,approve:boolean){
 <a v-if="books.find(b=>b.id===book)?.filename" :href="'/api/v1/books/'+book+'/file'">下载原件</a>
 <button v-if="rights.includes('publish')" @click="perform(()=>api(base+'/books/'+book,{},'PUT'),'已关联当前班级')">当前班选用</button>
 </template></section>
-<section v-if="room"><h3>班级教学进度</h3>
+<section v-if="room" id="progress"><h3>班级教学进度</h3>
 <p v-if="!progress.length">尚未关联教材</p>
 <template v-if="rights.includes('teach')&&progress.length">
 <select v-model="lesson"><option value="">请选择已授课次</option><option v-for="l in progress" :value="l.id">{{l.book}} · {{l.unit}} · {{l.title}}</option></select>

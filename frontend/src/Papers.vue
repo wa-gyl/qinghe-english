@@ -97,6 +97,7 @@ async function save(publish=false){
   const r=await props.api(base+'/'+id.value+'/publish',{revision:v.revision})
   f.published='yes';info.value='已发布给 '+r.count+' 名学生，答案保持隐藏。'
  }
+ await list()
 }
 function publish(){
  if(confirm('已检查题面无答案，确认向「'+props.name+'」发布？发布后题目锁定。'))task(()=>save(true))
@@ -126,11 +127,13 @@ async function submit(){
  if(dirty.value)return
  const r=await props.api(base+'/'+id.value+'/submit',{revision:form.value.revision})
  form.value.receipt=r.receipt
+ const item=items.value.find(x=>x.id===id.value)
+ if(item)item.submitted=new Date().toISOString()
 }
 function warn(e:BeforeUnloadEvent){if(dirty.value){e.preventDefault();e.returnValue=true}}
 window.addEventListener('beforeunload',warn)
 onBeforeUnmount(()=>{clearTimeout(timer);window.removeEventListener('beforeunload',warn)})
-defineExpose({canLeave:()=>!dirty.value||confirm('有未保存的内容，确定离开？')})
+defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，确定离开？')})
 </script>
 <template>
 <section class="papers">

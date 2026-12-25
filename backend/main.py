@@ -39,7 +39,7 @@ async def guard(request:Request,call_next):
 def connection():
     with engine.begin() as db:
         yield db
-DB=Depends(connection)
+DB=Depends(connection,scope='function')
 
 def current(request:Request,db=DB):
     m=query(db,'''SELECT m.id,m.org,m.role,m.account,u.name,o.name institution
