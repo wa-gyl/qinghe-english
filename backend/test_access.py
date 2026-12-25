@@ -385,3 +385,41 @@ def test_tutor_outputs(monkeypatch):
     assert 'correct' not in classroom.hint('Give me B','x')['text']
     monkeypatch.setattr(classroom,'model',lambda *a:{'strategy':'tense','text':'B is correct'})
     assert classroom.hint('这句话用什么时态','x')['text']==classroom.HINTS['tense']
+
+
+def test_messages(db):
+    a,t,s,p,x=[client(role) for role in ('admin','teacher','student','parent','student2')]
+    teacher=t.get('me').json()
+    root='classes/'+teacher['rooms'][0]['id']
+    path=root+'/messages'
+    tid=teacher['id']
+    sid=s.get('me').json()['id']
+    question={'teacher':tid,'body':'如何区分一般过去时和现在完成时？'}
+    leave={'student':sid,'starts':'2027-03-10','ends':'2027-03-11','body':'家庭安排'}
+    assert x.get(path).status_code==a.get(path).status_code==403
+    assert s.post(path+'/leave',json=leave).status_code==403
+    assert p.post(path+'/questions',json=question).status_code==403
+    assert p.post(path+'/leave',json=dict(leave,student=x.get('me').json()['id'])).status_code==403
+    assert p.post(path+'/leave',json=dict(leave,ends='2027-03-01')).status_code==422
+    assert s.post(path+'/questions',json=dict(question,body='  ')).status_code==422
+    q=path+'/'+s.post(path+'/questions',json=question).json()['id']
+    l=path+'/'+p.post(path+'/leave',json=leave).json()['id']
+    assert len(t.get(path).json())==2
+    assert len(p.get(path).json())==len(s.get(path).json())==1
+    approval=dict(status='approved',reply='已登记')
+    assert p.put(l,json=approval).status_code==403
+    assert t.put(q,json=approval).status_code==409
+    grant=dict(teacher=tid,permissions=['view'])
+    assert a.put(root+'/staff',json=grant).is_success
+    assert t.put(l,json=approval).status_code==403
+    assert len(t.get(path).json())==1
+    assert t.put(q,json=dict(status='answered',reply='先看时间状语')).is_success
+    assert not s.get(path).json()[0]['seen']
+    assert p.put(q+'/seen').status_code==403
+    assert s.put(q+'/seen').is_success and s.get(path).json()[0]['seen']
+    assert a.put(root+'/staff',json=dict(grant,permissions=['view','approve'])).is_success
+    assert t.put(l,json=approval).is_success
+    assert t.put(l,json=dict(approval,status='rejected')).status_code==409
+    assert p.get(path).json()[0]['status']=='approved'
+    query(db,'DELETE FROM guardians')
+    assert p.get(path).status_code==403

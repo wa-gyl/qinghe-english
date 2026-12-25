@@ -365,4 +365,6 @@ import insights
 app.include_router(insights.routes(ME,DB,manage,require,audit))
 import classroom
 app.include_router(classroom.routes(ME,DB,manage,require,audit))
+import messages
+app.include_router(messages.routes(ME,DB,detail,require,audit))
 app.mount('/',StaticFiles(directory=root/'frontend/dist',html=True,check_dir=False))

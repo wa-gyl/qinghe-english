@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Messages from "./Messages.vue"
 import Classroom from "./Classroom.vue"
 import Insights from "./Insights.vue"
 import Grading from "./Grading.vue"
@@ -84,6 +85,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 </div>
 <Classroom ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
+<Messages v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
 <Papers ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <Grading :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
 <Insights v-if="room && me.role!=='admin' && (me.role!=='parent'||members.length>0)" :key="me.id+room" :room="room" :role="me.role" :uid="me.id" :members="members" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
