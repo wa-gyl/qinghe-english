@@ -613,3 +613,36 @@ def test_assign_on_creation(db):
     duplicate=admin.post('members',json=[dict(student,room=second)]).json()[0]
     assert 'password' not in duplicate
     enter(made[1])
+
+
+def test_institution_ai(db,tmp_path,monkeypatch):
+    import ai, httpx, json
+    monkeypatch.setattr(ai,'key_file',tmp_path/'key')
+    monkeypatch.delenv('AI_KEY',raising=False)
+    path='admin/ai'
+    body=dict(endpoint='https://model.example/v1/chat/completions',key='secret-for-test',
+              model='text-1',vision='photo-1',enabled=True,tutor=True)
+    a,t=client('admin'),client('teacher')
+    for c in (t,client('parent'),client('student')):
+        assert c.put(path,json=body).status_code==403
+    assert a.put(path,json=dict(body,endpoint='https://127.0.0.1/api')).status_code==422
+    monkeypatch.setattr(ai.socket,'getaddrinfo',lambda *args,**kw:[(0,0,0,'',('1.1.1.1',443))])
+    assert a.put(path,json=body).is_success
+    assert body['key'].encode() not in query(db,'SELECT secret FROM ai_settings').one().secret
+    status=a.get(path)
+    assert status.json()['ready'] and status.json()['tutor'] and body['key'] not in status.text
+    assert not client('other_admin').get(path).json()['ready']
+    assert a.put(path,json=dict(body,key='',endpoint='https://other.example/api')).status_code==422
+    assert a.put(path,json=dict(body,key='',model='text-2')).is_success
+    def reply(self,request):
+        assert request.url.host=='1.1.1.1' and request.headers['host']=='model.example'
+        assert request.extensions['sni_hostname']=='model.example'
+        assert request.headers['authorization']=='Bearer '+body['key']
+        assert json.loads(request.content)['model']=='text-2'
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{"ok":true,"questions":[{"stem":"Write"}]}'}}]})
+    monkeypatch.setattr(httpx.HTTPTransport,'handle_request',reply)
+    assert a.post(path+'/test').is_success
+    url='classes/'+t.get('me').json()['rooms'][0]['id']+'/papers/recognize'
+    assert t.post(url,json={'original':'Test'}).json()['questions'][0]['stem']=='Write'
+    assert a.put(path,json=dict(body,key='',enabled=False)).is_success
+    assert t.post(url,json={'original':'Test'}).status_code==503

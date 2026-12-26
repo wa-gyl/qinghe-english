@@ -152,22 +152,63 @@ def require(ok):
 def admin(m):
     require(m.role=='admin')
 
+class ModelConfig(BaseModel):
+    endpoint:str=Field(min_length=1,max_length=512)
+    model:Name
+    vision:str=Field(default='',max_length=90)
+    key:str=Field(default='',max_length=4096)
+    enabled:bool
+    tutor:bool
+
+
 @app.get(api+'/admin/ai')
-def ai_status(m=ME):
+def ai_status(m=ME,db=DB):
     admin(m)
-    ready=ai.configured()
-    return dict(ready=ready,vision=bool(os.getenv('AI_VISION_MODEL')),tutor=ready and os.getenv('TUTOR_AI')=='1',
-                missing=[k for k in ('AI_CHAT_URL','AI_MODEL','AI_KEY') if not os.getenv(k,'').strip()])
+    c=ai.settings(db,m.org)
+    ready=ai.configured(c)
+    return dict(ready=ready,custom=c.custom,enabled=c.enabled,has_key=bool(c.custom and c.key),
+                endpoint=c.endpoint if c.custom else '',model=c.model if c.custom else '',
+                vision=c.vision if c.custom else '',tutor=c.tutor)
+
+
+@app.put(api+'/admin/ai')
+def save_ai(body:ModelConfig,m=ME,db=DB):
+    admin(m)
+    endpoint=body.endpoint.strip()
+    try:
+        ai.public_target(endpoint)
+    except ValueError as e:
+        raise HTTPException(422,str(e))
+    key=body.key.strip()
+    if not key:
+        old=ai.settings(db,m.org)
+        if not old.custom or old.endpoint!=endpoint or not old.key:
+            raise HTTPException(422,'首次配置或更换接口地址时，请重新填写 API Key')
+        key=old.key
+    if not key.isascii() or not key.isprintable() or ' ' in key:
+        raise HTTPException(422,'请检查 API Key，不能包含空格或换行')
+    try:
+        secret=ai.cipher(create=True).encrypt(key.encode())
+    except (OSError,ValueError):
+        raise HTTPException(503,'请检查服务器 .ai-key 文件和目录权限')
+    query(db,"""INSERT INTO ai_settings(org,endpoint,model,vision,secret,enabled,tutor)
+        VALUES(:o,:e,:m,:v,:s,:enabled,:t) ON CONFLICT(org) DO UPDATE SET
+        endpoint=excluded.endpoint,model=excluded.model,vision=excluded.vision,
+        secret=excluded.secret,enabled=excluded.enabled,tutor=excluded.tutor""",
+        o=m.org,e=endpoint,m=body.model,v=body.vision.strip(),s=secret,enabled=body.enabled,t=body.tutor)
+    audit(db,m,'更新 AI 配置',m.org)
+    return {'ok':True}
+
 
 @app.post(api+'/admin/ai/test')
-def ai_test(m=ME):
+def ai_test(m=ME,db=DB):
     admin(m)
     try:
-        if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping').get('ok') is True:
+        if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping',config=ai.settings(db,m.org)).get('ok') is True:
             return {'ok':True}
     except ValueError:
         pass
-    raise HTTPException(502,'模型测试未通过，请检查服务地址、密钥、模型及 JSON 支持')
+    raise HTTPException(502,'请检查接口地址、密钥、文本模型名称及 JSON 输出支持')
 
 def manage(db,m,room,permission='publish'):
     r=next((x for x in rooms(m,db) if x.id==room),None)
