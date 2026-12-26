@@ -30,8 +30,8 @@ function go(selector:string){
 const cards=computed(()=>{
  if(admin)return [
   [School,'教学班级',p.me.rooms.length,'#settings'],
-  [GraduationCap,'教师账号',count('teacher'),'.office'],
-  [Users,'学生账号',count('student'),'.office'],
+  [GraduationCap,'教师账号',count('teacher'),'#accounts'],
+  [Users,'学生账号',count('student'),'#accounts'],
   [ClipboardCheck,'待审核',p.reviews,'#reviews']]
  if(!p.room)return []
  if(teacher)return [
@@ -88,9 +88,10 @@ const cards=computed(()=>{
   <button v-if="room&&!admin" @click="go('.inbox')"><MessagesSquare/>{{teacher?'问答与审批':student?'问老师':'申请请假'}}</button>
   <button v-if="admin&&room" class="lead" @click="go('#roster')"><Users/>教师授权</button>
   <button v-if="admin" @click="go('#settings')"><School/>班级设置</button>
+  <button v-if="admin" @click="go('#accounts')"><Users/>机构账号</button>
   <button v-if="admin" @click="go('#operations')"><Users/>账号与学籍</button>
   <button v-if="room&&teacher" @click="go('#progress')"><CalendarDays/>教学进度</button>
-  <button @click="go('.office')"><School/>{{admin?'账号建档':teacher?'教材与教务':student?'班级与进度':'绑定与进度'}}</button>
+  <button @click="go(admin?'#enroll':'.office')"><School/>{{admin?'账号建档':teacher?'教材与教务':student?'班级与进度':'绑定与进度'}}</button>
  </nav>
 </div>
 </template>

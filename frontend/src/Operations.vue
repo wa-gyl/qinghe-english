@@ -30,6 +30,11 @@ async function act(path:string,question:string,body?:object){
  }catch(e){notice.value=(e as Error).message}
  finally{busy.value=false}
 }
+function selectUser(id:string){
+ user.value=id;secret.value=undefined;notice.value=''
+ document.querySelector<HTMLElement>('#operations select')?.focus()
+}
+defineExpose({selectUser})
 function move(to:string){
  const action=to?'转至「'+roomName(to)+'」':'退班'
  act('move/'+student.value,'确认将 '+person(student.value)+' 从「'+roomName(props.room)+'」'+action+'？原班访问权限将撤销，历史记录留在原班。',{source:props.room,destination:to||null})

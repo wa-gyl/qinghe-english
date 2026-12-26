@@ -66,7 +66,9 @@ def test_office(db):
     made=a.post('members',json=batch).json()[0]
     assert 'password' not in a.post('members',json=batch).json()[0]
     creds=dict(login='newteacher',password=made['password'])
-    assert s.post('auth/login',json=creds).status_code==401
+    assert s.post('auth/login',json=dict(creds,password='wrong')).status_code==401
+    pending_login=s.post('auth/login',json=creds)
+    assert pending_login.status_code==403 and '待审核' in pending_login.json()['detail']
     pending=a.get('office').json()['pending'][0]
     assert a.patch('teachers/'+pending['id'],json={'approve':True}).is_success
     assert a.post('auth/login',json=creds).is_success
@@ -535,3 +537,30 @@ def test_xlsx_preview(db):
     assert a.post('admin/preview',content=b'bad').status_code==422
     assert a.post('admin/preview',content=b'x'*1048577).status_code==413
     assert client('student').post('admin/preview',content=b'bad').status_code==403
+
+
+def test_account_directory(db):
+    a=client('admin')
+    batch=[dict(login='add_'+role,name='测试',role=role) for role in ('teacher','student','parent')]
+    made=a.post('members',json=batch).json()
+    directory=a.get('office').json()['accounts']
+    users={x['login']:x for x in directory}
+    assert all(x['login'] in users for x in batch)
+    assert not users['add_teacher']['active']
+    assert all(x['password'] not in str(directory) for x in made)
+    assert 'add_student' not in client('other_admin').get('office').text
+    for role in ('teacher','student','parent'):
+        assert not client(role).get('office').json()['accounts']
+    for item in made[1:]:
+        c=TestClient(app,base_url='https://testserver/api/v1/',headers={'X-Qinghe':'1'})
+        assert c.post('auth/login',json=item).is_success
+        assert c.get('me').json()['rooms']==[]
+    t=users['add_teacher']['id']
+    assert a.patch('teachers/'+t,json={'approve':False}).is_success
+    c=TestClient(app,base_url='https://testserver/api/v1/',headers={'X-Qinghe':'1'})
+    result=c.post('auth/login',json=made[0])
+    assert result.status_code==403 and '未通过' in result.text
+    assert c.get('me').status_code==401
+    assert any(x['id']==t and x['approval']=='rejected' for x in a.get('office').json()['accounts'])
+    assert a.post('admin/reset/'+users['add_student']['id']).is_success
+    assert '临时密码' in a.get('office').text

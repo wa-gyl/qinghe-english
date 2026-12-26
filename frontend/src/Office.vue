@@ -13,10 +13,27 @@ const title=ref(''),edition=ref(''),lines=ref(''),file=ref<File>(),book=ref('')
 const lesson=ref(''),date=ref(new Date(Date.now()+28800000).toISOString().slice(0,10))
 const notice=ref(''),busy=ref(false)
 const roles:Record<string,string>={'学生':'student','教师':'teacher','家长':'parent'}
+const roleNames=Object.fromEntries(Object.entries(roles).map(([name,value])=>[value,name]))
+type Account={id:string,login:string,name:string,role:string,approval:string,active:boolean,warning:string|null}
+const accounts=ref<Account[]>([]),search=ref(''),filter=ref('')
+const ops=ref<InstanceType<typeof Operations>>()
+const matches=computed(()=>{
+ const term=search.value.trim().toLowerCase()
+ return accounts.value.filter(x=>(!filter.value||filter.value===x.role)&&
+  (x.login.toLowerCase().includes(term)||x.name.toLowerCase().includes(term)))
+})
+function status(x:Account){
+ if(!x.active)return x.approval==='pending'?'待审核 · 暂不能登录':x.approval==='rejected'?'审核未通过':'未启用'
+ return x.warning||'已启用'
+}
+function find(login:string){
+ search.value=login;filter.value=''
+ document.querySelector<HTMLElement>('#accounts input')?.focus()
+}
 const states:Record<string,string>={pending:'待审批',approved:'已通过',rejected:'已拒绝'}
 async function load(){
  const data=await props.api('office')
- requests.value=data.requests;pending.value=data.pending
+ requests.value=data.requests;pending.value=data.pending;accounts.value=data.accounts
  if(props.room)progress.value=await props.api(base+'/progress')
  if(teacher)books.value=await props.api('books')
 }
@@ -43,12 +60,17 @@ async function preview(event:Event){
  },'已读取，请核对三列后再创建账号')
 }
 async function importUsers(){
- const rows=txt.value.trim().split(/\r?\n/).filter(Boolean).map(l=>{
+ const lines=txt.value.trim().split(/\r?\n/).filter(l=>l.trim())
+ if(/^账号[,，\t]姓名[,，\t]身份$/.test(lines[0]?.trim()))lines.shift()
+ if(!lines.length||lines.length>100)throw Error('每次请输入 1 至 100 个账号')
+ const rows=lines.map((l,i)=>{
   const [login,name,role,...rest]=l.trim().split(/[,，\t]/).map(s=>s.trim())
-  if(!login||!name||!roles[role]||rest.length)throw Error('请按账号、姓名、身份三列输入')
+  if(!login||!name||!Object.hasOwn(roles,role)||rest.length)throw Error('第 '+(i+1)+' 行请按账号、姓名、身份三列输入')
+  if(!/^[a-zA-Z0-9_.-]{3,48}$/.test(login))throw Error('第 '+(i+1)+' 行账号需为 3 至 48 位，仅限英文字母、数字、点、下划线和短横线')
   return {login,name,role:roles[role]}
  })
  created.value=await props.api('members',rows);txt.value=''
+ search.value='';filter.value=''
 }
 async function issue(param:string){
  issued.value=(await props.api('invites?'+param,{})).code
@@ -71,18 +93,38 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <h3>教务管理</h3>
 <div v-if="notice" role="status" @click="notice=''">{{notice}}　×</div>
 <fieldset :disabled="busy">
-<section v-if="admin">
+<section id="enroll" v-if="admin">
 <h3>账号建档</h3>
 <p>每行一人，可从表格复制三列。支持教师、学生、家长，单次最多 100 人。</p>
 <a href="/api/v1/admin/template.xlsx" download>下载 Excel 模板</a>
 <label>导入 XLSX 预览（最多 1 MB）<input type="file" accept=".xlsx" @change="preview"></label>
 <textarea v-model="txt" aria-label="账号预览"  placeholder="账号,姓名,身份&#10;lin01,林小雨,学生"></textarea>
-<button :disabled="!txt.trim()" @click="perform(importUsers,'已完成，请保存初始密码',true)">创建账号</button>
-<div v-if="created.length"><p>初始密码仅本次显示，请单独安全交付。</p>
-<p v-for="r in created">{{r.login}} · {{r.status}} <code>{{r.password}}</code></p>
+<button :disabled="!txt.trim()" @click="perform(importUsers,'已处理，请查看下方逐条结果',true)">创建账号</button>
+<div v-if="created.length" class="results">
+<p>新建 {{created.filter(x=>x.password).length}} 个，跳过 {{created.filter(x=>!x.password).length}} 个。已有账号密码不变。</p>
+<p v-if="created.some(x=>x.password)">初始密码仅本次显示，请单独安全交付。登录时填写账号，请勿使用姓名。</p>
+<div v-for="(r,i) in created" :key="i">
+<strong>{{r.login}}</strong> · {{r.status==='待审核'?'创建时待审核':r.status}}
+<button @click="find(r.login)">查找账号</button>
+<div v-if="r.password">初始密码 <code>{{r.password}}</code></div>
+</div>
 <button @click="created=[]">隐藏密码</button></div>
 </section>
-<Operations v-if="admin" :people="me.people" :rooms="me.rooms" :room="room" :api="api" :epoch="epoch" @reload="emit('reload')"/>
+<Operations ref="ops" v-if="admin" :people="me.people" :rooms="me.rooms" :room="room" :api="api" :epoch="epoch" @reload="emit('reload')"/>
+<section id="accounts" v-if="admin">
+<h3>机构账号 · {{matches.length}} 个</h3>
+<p>跨班级查询教师、学生和家长。新教师审核通过后可登录，学生入班和家长绑定需单独办理。</p>
+<div class="filters"><input type="search" aria-label="搜索账号或姓名" placeholder="搜索账号或姓名" v-model="search">
+<select v-model="filter" aria-label="筛选身份"><option value="">全部身份</option>
+<option v-for="(value,label) in roles" :value="value" :key="value">{{label}}</option></select></div>
+<div class="directory">
+<p v-if="!matches.length">未找到匹配的本机构账号，请核对登录账号和筛选条件。</p>
+<div v-for="x in matches" :key="x.id" class="account">
+<div><strong>{{x.name}}</strong> · {{x.login}}<br><span>{{roleNames[x.role]}} · <span :class="{attention:!x.active||x.warning}">{{status(x)}}</span></span></div>
+<button v-if="x.approval==='pending'" @click="decide('teachers/'+x.id,true)">通过审核</button>
+<button v-else-if="x.active" @click="ops?.selectUser(x.id)">前往重置密码</button>
+</div></div>
+</section>
 <section id="settings" v-if="admin">
 <h3>班级设置</h3>
 <input v-model.trim="roomName" placeholder="输入新班级名称">
@@ -135,4 +177,10 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 .office{margin-top:34px}fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:18px;border:0;min-width:0;padding:0;margin:0}
 section{min-width:0;overflow-wrap:anywhere}textarea,input,select{width:100%;padding:12px;border:1px solid #c8dcd6;border-radius:9px;font:inherit;margin:5px 0;height:auto}textarea{height:108px}
 button,a{display:inline-flex;margin:9px 8px 5px 0;background:#ddf7ed;font-weight:600;font-size:14px}a{padding:10px;border-radius:9px;color:#006953}div[role=status]{position:sticky;top:10px;padding:14px;background:#19394c;color:white;border-radius:9px;z-index:1}
+#accounts{grid-column:1/-1}
+.filters,.account{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.filters select{width:125px}.directory{max-height:390px;overflow:auto}
+.account,.results>div{border-top:1px solid #deebe7;padding:10px 0}
+.account button{flex:none;margin:0}.account span{font-size:14px;color:#486a68}.account .attention{color:#9a4410;font-weight:bold}
+.results code{user-select:all}
 </style>

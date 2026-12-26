@@ -64,14 +64,18 @@ def login(body:Credentials,response:Response,request:Request,db=DB):
     query(db,"DELETE FROM failures WHERE since<now()-interval '10 minutes'")
     if query(db,'SELECT 1 FROM failures WHERE login=:l AND attempts>=8',l=key).first():
         return JSONResponse({'detail':'尝试过多，请稍后重试'},429)
-    row=query(db,'''SELECT m.id,u.id account,u.password_hash,u.reset_until,u.reset_until<=now() expired FROM users u JOIN members m ON m.account=u.id
-       WHERE u.login=:l AND m.active ORDER BY m.id LIMIT 1 FOR UPDATE OF u''',l=key).first()
+    row=query(db,'''SELECT m.id,m.active,m.approval,u.id account,u.password_hash,u.reset_until,u.reset_until<=now() expired FROM users u JOIN members m ON m.account=u.id
+       WHERE u.login=:l ORDER BY m.active DESC,m.id LIMIT 1 FOR UPDATE OF u''',l=key).first()
     try:
         hasher.verify(row.password_hash if row else dummy,body.password)
     except VerifyMismatchError:
         query(db,'INSERT INTO failures(login) VALUES(:l) ON CONFLICT(login) DO UPDATE SET attempts=failures.attempts+1',l=key)
         return JSONResponse({'detail':'账号或密码不正确'},401)
     query(db,'DELETE FROM failures WHERE login=:l',l=key)
+    if not row.active:
+        reason={'pending':'教师账号待审核，请联系管理员通过审核后再登录',
+                'rejected':'教师账号审核未通过，请联系管理员'}
+        return JSONResponse({'detail':reason.get(row.approval,'账号未启用，请联系管理员')},403)
     if row.reset_until:
         if row.expired:
             raise HTTPException(403,'临时密码已过期，请联系管理员')
@@ -298,17 +302,25 @@ def decide(key:str,body:Decision,m=ME,db=DB):
 
 @app.get(api+'/office')
 def office(m=ME,db=DB):
+    accounts=[]
     pending=[]
     if m.role=='admin':
-        pending=query(db,"""SELECT x.id,u.name,u.login FROM members x JOIN users u ON x.account=u.id
-              WHERE x.org=:o AND x.approval='pending'""",o=m.org).all()
+        accounts=query(db,"""SELECT x.id,u.name,u.login,x.role,x.approval,x.active,
+            CASE WHEN u.reset_until<=now() THEN '临时密码已过期'
+                 WHEN u.reset_until IS NOT NULL THEN '需用临时密码改密'
+                 WHEN f.attempts>=8 AND f.since>=now()-interval '10 minutes' THEN '登录暂时受限'
+            END AS warning
+            FROM members x JOIN users u ON x.account=u.id LEFT JOIN failures f ON f.login=u.login
+            WHERE x.org=:o AND x.role!='admin'
+            ORDER BY (x.approval='pending') DESC,u.login""",o=m.org).all()
+        pending=[x for x in accounts if x.approval=='pending']
     requests=query(db,"""SELECT i.digest,i.status,u.name,u.login,c.name room,CASE WHEN :admin OR i.status='approved' THEN k.name ELSE '待核验学生' END child FROM invites i
         JOIN members x ON x.id=i.applicant JOIN users u ON u.id=x.account
         LEFT JOIN classes c ON c.id=i.room LEFT JOIN members s ON s.id=i.child LEFT JOIN users k ON k.id=s.account
         WHERE i.org=:o AND (i.applicant=:m OR (i.status='pending' AND (:admin OR EXISTS(
         SELECT 1 FROM access a WHERE a.room=i.room AND a.member=:m AND 'enroll'=ANY(a.permissions)
         AND 'view'=ANY(a.permissions)))))""",o=m.org,m=m.id,admin=m.role=='admin').all()
-    return dict(pending=pending,requests=requests)
+    return dict(pending=pending,requests=requests,accounts=accounts)
 
 class Lesson(BaseModel):
     unit:Name
