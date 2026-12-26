@@ -1,6 +1,10 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
+if ! command -v docker >/dev/null; then
+  echo "找不到 Docker。若使用 Codespaces，请检查创建日志，并运行 Codespaces: Rebuild Container 后重试。" >&2
+  exit 1
+fi
 umask 077
 if [ ! -f .env ]; then
   echo "DB_PASSWORD=$(openssl rand -hex 24)" > .env
