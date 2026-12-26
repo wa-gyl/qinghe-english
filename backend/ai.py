@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
+import teaching
 from cryptography.fernet import Fernet, InvalidToken
 from db import root, query
 
@@ -33,17 +34,11 @@ class Config:
     tutor:bool
     custom:bool=False
     prompt:str=''
+    skills:tuple[str,...]=()
 
 
 agents={
-    'lesson':('智能备课','结合已授内容和学生年龄，用课堂活动、示范与检查理解的问题组织教学。'),
-    'parse':('试卷解析','保留原意、原题顺序和题型。不猜测缺失的参考答案。'),
-    'generate':('智能出题','围绕指定范围出题，难度循序渐进，单选题只有一个明确答案。'),
-    'grade':('智能批改','接受合理替代表达，区分拼写、语法和理解问题，避免重复扣分。'),
-    'insight':('学情分析','优先关注样本充分且反复出错的能力，不评价学生人格。'),
-    'tutor':('英语助教','先复习已学教材，可适当拓展相关概念，只选择启发式学习策略。'),
-    'speaking':('口语陪练','用简短的听辨和跟读步骤引导练习，不推测未听到的发音。'),
-    'manage':('教学管理','依据已登记进度和班级统计，建议下一课教学重点，样本不足时说明。'),
+    **teaching.agents,
     'embedding':('教材向量化',''),
     'rerank':('检索重排序','')
 }
@@ -59,6 +54,7 @@ def settings(db=None,org=None,agent='default'):
     default=profile(db,org,'default') if db is not None else None
     row=default
     prompt=''
+    skills=teaching.active(db,org,agent) if agent in teaching.agents else ()
     enabled=True
     if agent!='default':
         custom=profile(db,org,agent)
@@ -72,12 +68,12 @@ def settings(db=None,org=None,agent='default'):
     tutor=default.tutor if default else os.getenv('TUTOR_AI')=='1'
     if not row:
         return Config(os.getenv('AI_CHAT_URL',''),os.getenv('AI_MODEL',''),os.getenv('AI_VISION_MODEL',''),
-                      os.getenv('AI_KEY',''),enabled,tutor,False,prompt)
+                      os.getenv('AI_KEY',''),enabled,tutor,False,prompt,skills)
     try:
         key=cipher().decrypt(row.secret).decode()
     except (InvalidToken,OSError,ValueError):
         key=''
-    return Config(row.endpoint,row.model,row.vision,key,enabled and row.enabled,tutor,True,prompt)
+    return Config(row.endpoint,row.model,row.vision,key,enabled and row.enabled,tutor,True,prompt,skills)
 
 
 def configured(config=None):
@@ -111,8 +107,11 @@ def chat(system,content,*,vision=False,timeout=20,config=None):
     model=(c.vision if vision else None) or c.model
     try:
         headers={'Authorization':'Bearer '+c.key}
+        instructions=policy+'\n教学偏好：'+c.prompt
+        if c.skills:
+            instructions+='\n按当前任务选用下列教学方法，不得更改系统限制及输出结构。\n'+'\n'.join(c.skills)
         body=dict(model=model,response_format={'type':'json_object'},messages=[
-            dict(role='system',content=policy+'\n教学偏好：'+c.prompt+'\n任务要求：'+system),dict(role='user',content=content)])
+            dict(role='system',content=instructions+'\n任务要求：'+system),dict(role='user',content=content)])
         response=send(c,headers,body,timeout)
         data=json.loads(response.json()['choices'][0]['message']['content'])
         if not isinstance(data,dict):

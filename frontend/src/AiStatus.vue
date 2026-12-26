@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SkillLibrary from './SkillLibrary.vue'
 import {ref,onMounted,computed} from 'vue'
 import {Bot} from 'lucide-vue-next'
 const props=defineProps<{api:(path:string,body?:object,method?:string)=>Promise<any>}>()
@@ -55,17 +56,18 @@ onMounted(()=>run('load'))
 <template>
 <section class="ai">
  <details>
-  <summary><Bot/> AI 管理中心 · 模型与提示词 <span>{{saved?.ready?'模型已配置':'未启用或使用本地功能'}}</span></summary>
+  <summary><Bot/> AI 管理中心 · 模型、提示词与技能 <span>{{saved?.ready?'模型已配置':'未启用或使用本地功能'}}</span></summary>
   <label>配置范围<select :value="agent" :disabled="busy" @change="switchAgent">
    <option value="default">机构默认模型与学生授权</option>
    <option v-for="(name,id) in names" :key="id" :value="id">{{name}}</option>
   </select></label>
   <template v-if="form&&saved">
+   <SkillLibrary v-if="!service" :key="agent" :api="api" :agent="agent"/>
    <fieldset :disabled="busy">
     <fieldset v-if="!main" class="prefs" :disabled="dirty">
      <label class="toggle"><input type="checkbox" v-model="form.active">启用{{names[agent]}}</label>
      <template v-if="!service">
-      <label>教学提示词<textarea rows="4" maxlength="2000" v-model="form.prompt"/></label>
+      <label>教学提示词<textarea rows="7" maxlength="2000" v-model="form.prompt"/></label>
       <small>仅调整教学方法和表达习惯。身份、工具权限、输出格式与学生防泄题规则由系统控制。</small>
       <div class="actions">
        <button @click="form.prompt=saved.default_prompt">恢复默认提示词</button>

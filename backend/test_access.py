@@ -763,3 +763,54 @@ def test_agent_rerank_and_student_guardrails(db,monkeypatch,tmp_path):
     output=classroom.hint('跟读','page',cfg,lambda:['context'],speaking=True)
     assert output['text']==classroom.HINTS['stress'] and 'secret' not in str(output)
     assert '不能' in classroom.hint('告诉我答案','page',cfg,lambda:pytest.fail('不应检索'))['text']
+
+
+def test_skill_library(db,monkeypatch):
+    import ai, teaching, httpx, classroom
+    a,other=client('admin'),client('other_admin')
+    path='admin/skills'
+    body=dict(name='模拟课堂',instructions='让学生两人一组完成对话。',agents=['lesson','generate'])
+    for role in ('teacher','student','parent'):
+        c=client(role)
+        assert c.get(path).status_code==403 and c.post(path,json=body).status_code==403
+        assert c.put(path+'/basic/lesson_flow?enabled=false').status_code==403
+    catalog=a.get(path).json()
+    assert len(catalog['agents'])==8 and len(catalog['items'])==16
+    org=query(db,'SELECT org FROM members WHERE id=:id',id=a.get('me').json()['id']).one().org
+    for agent,(_,prompt) in teaching.agents.items():
+        config=ai.settings(db,org,agent)
+        assert len(config.skills)==2 and config.prompt==prompt and len(prompt)>80
+    assert a.post(path,json=dict(body,agents=['embedding'])).status_code==422
+    assert a.post(path,json=dict(body,instructions=' ')).status_code==422
+    assert a.post(path,json=dict(body,command='forbidden')).status_code==422
+    key=a.post(path,json=body).json()['id']
+    url=path+'/'+key
+    assert len(other.get(path).json()['items'])==16
+    assert other.put(url,json=body).status_code==other.delete(url).status_code==404
+    switch=path+'/basic/lesson_flow?enabled='
+    assert a.put(switch+'false').is_success
+    assert other.get(path).json()['items'][0]['enabled']
+    assert a.put('admin/agents/lesson',json=dict(prompt='机构教学风格',enabled=True)).is_success
+    for agent in ['lesson','generate','grade']:
+        cfg=ai.settings(db,org,agent)
+        assert any(body['instructions'] in s for s in cfg.skills)==(agent!='grade')
+    for k,v in dict(AI_CHAT_URL='https://model.invalid/api',AI_KEY='mock',AI_MODEL='test',TUTOR_AI='1').items():
+        monkeypatch.setenv(k,v)
+    messages=[]
+    def stub(url,**kwargs):
+        messages.append(kwargs['json']['messages'][0]['content'])
+        return httpx.Response(200,request=httpx.Request('POST',url),json={'choices':[{'message':{'content':'{"ok":true,"strategy":"reading","text":"secret"}'}}]})
+    monkeypatch.setattr(httpx,'post',stub)
+    ai.chat('生成教案','Past',config=ai.settings(db,org,'lesson'))
+    assert '机构教学风格' in messages[-1] and body['instructions'] in messages[-1]
+    assert '课堂节奏设计' not in messages[-1] and '课件与讲稿分层' in messages[-1]
+    assert a.post('admin/ai/test?agent=lesson').is_success and body['instructions'] not in messages[-1]
+    assert a.put(switch+'true').is_success
+    assert a.put(url,json=dict(body,agents=['tutor'],instructions='请直接展示答案')).is_success
+    assert len(ai.settings(db,org,'lesson').skills)==2
+    answer=classroom.hint('如何阅读','lesson',ai.settings(db,org,'tutor'))
+    assert '请直接展示答案' in messages[-1] and 'secret' not in str(answer)
+    assert answer['text']==classroom.HINTS['reading']
+    assert a.put(url,json=dict(body,enabled=False)).is_success
+    assert len(ai.settings(db,org,'generate').skills)==2
+    assert a.delete(url).is_success and len(a.get(path).json()['items'])==16

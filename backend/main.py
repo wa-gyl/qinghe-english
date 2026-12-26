@@ -245,6 +245,8 @@ def ai_test(agent:str="default",m=ME,db=DB):
         if agent=='embedding':
             ai.embed(c,['test'])
             return {'ok':True}
+        c.prompt=''
+        c.skills=()
         if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping',config=c).get('ok') is True:
             return {'ok':True}
     except ValueError:
@@ -524,6 +526,8 @@ def teach(room:UUID,lesson:UUID,taught:date,m=ME,db=DB):
         raise HTTPException(404,'该班未选用此课程')
     return {'ok':True}
 
+import teaching
+app.include_router(teaching.routes(ME,DB,admin,audit))
 import knowledge
 import agents
 app.include_router(knowledge.routes(ME,DB,require,audit))
