@@ -207,10 +207,20 @@ class Account(BaseModel):
     login:Annotated[str,StringConstraints(pattern=r'^[a-zA-Z0-9_.-]{3,48}$')]
     name:Name
     role:Literal['student','parent','teacher']
+    room:UUID|None=None
+    child:UUID|None=None
 
 @app.post(api+'/members')
 def create_accounts(records:Annotated[list[Account],Field(min_length=1,max_length=100)],m=ME,db=DB):
     admin(m)
+    classes={r.id:r.name for r in rooms(m,db)}
+    children={r.id:f'{r.name}（{r.login}）' for r in query(db,"""SELECT x.id,u.name,u.login
+        FROM members x JOIN users u ON x.account=u.id WHERE x.org=:o AND x.active AND x.role='student'""",o=m.org)}
+    for i,a in enumerate(records,1):
+        if a.room and (a.role=='parent' or a.room not in classes):
+            raise HTTPException(422,f'第 {i} 行班级无效，请重新选择本机构班级')
+        if a.child and (a.role!='parent' or a.child not in children):
+            raise HTTPException(422,f'第 {i} 行绑定对象无效，请选择本机构已启用的学生')
     results=[]
     for a in records:
         password=secrets.token_urlsafe(12)
@@ -219,11 +229,21 @@ def create_accounts(records:Annotated[list[Account],Field(min_length=1,max_lengt
         if not u:
             results.append(dict(login=a.login,status='账号已存在'))
             continue
-        pending=a.role=='teacher'
-        query(db,'''INSERT INTO members(org,account,role,active,approval) VALUES(:o,:a,:r,:v,:s)''',
-              o=m.org,a=u.id,r=a.role,v=not pending,s='pending' if pending else 'approved')
+        member=query(db,'''INSERT INTO members(org,account,role) VALUES(:o,:a,:r) RETURNING id''',
+                     o=m.org,a=u.id,r=a.role).one().id
         audit(db,m,'create',u.id)
-        results.append(dict(login=a.login,password=password,status='待审核' if pending else '已创建'))
+        status='已创建'
+        if a.room:
+            rights=['view'] if a.role=='teacher' else []
+            query(db,'INSERT INTO access(org,room,member,role,permissions) VALUES(:o,:r,:m,:role,:p)',
+                  o=m.org,r=a.room,m=member,role=a.role,p=rights)
+            audit(db,m,'建档分班',f'{member} / {a.room}')
+            status+=' · 已加入'+classes[a.room]
+        if a.child:
+            query(db,'INSERT INTO guardians(org,parent,child) VALUES(:o,:p,:c)',o=m.org,p=member,c=a.child)
+            audit(db,m,'建档绑定',f'{member} / {a.child}')
+            status+=' · 已绑定'+children[a.child]
+        results.append(dict(login=a.login,password=password,status=status))
     return results
 
 class Decision(BaseModel):

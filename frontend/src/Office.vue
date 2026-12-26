@@ -59,17 +59,33 @@ async function preview(event:Event){
   txt.value=rows.map(r=>r.join('\t')).join('\n')
  },'已读取，请核对三列后再创建账号')
 }
-async function importUsers(){
- const lines=txt.value.trim().split(/\r?\n/).filter(l=>l.trim())
- if(/^账号[,，\t]姓名[,，\t]身份$/.test(lines[0]?.trim()))lines.shift()
- if(!lines.length||lines.length>100)throw Error('每次请输入 1 至 100 个账号')
- const rows=lines.map((l,i)=>{
-  const [login,name,role,...rest]=l.trim().split(/[,，\t]/).map(s=>s.trim())
-  if(!login||!name||!Object.hasOwn(roles,role)||rest.length)throw Error('第 '+(i+1)+' 行请按账号、姓名、身份三列输入')
-  if(!/^[a-zA-Z0-9_.-]{3,48}$/.test(login))throw Error('第 '+(i+1)+' 行账号需为 3 至 48 位，仅限英文字母、数字、点、下划线和短横线')
-  return {login,name,role:roles[role]}
+const batch=ref(false)
+const single=ref({login:'',name:'',role:'学生'})
+const targets=ref<string[]>([])
+const children=computed(()=>props.me.people.filter(x=>x.role==='student'))
+const entries=computed(()=>{
+ if(!batch.value)return [single.value]
+ const lines=txt.value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean)
+ if(/^账号[,，\t]姓名[,，\t]身份$/.test(lines[0]))lines.shift()
+ return lines.map(line=>{
+  const [login,name,role,...rest]=line.split(/[,，\t]/).map(v=>v.trim())
+  return {login,name,role:rest.length?'':role}
  })
- created.value=await props.api('members',rows);txt.value=''
+})
+watch([txt,batch,()=>single.value.role],()=>targets.value=[])
+const accountErrors=computed(()=>entries.value.map(({login,name,role})=>{
+ if(!login||!name||!Object.hasOwn(roles,role))return '请填写账号、姓名和正确身份'
+ if(!/^[a-zA-Z0-9_.-]{3,48}$/.test(login))return '账号需为 3 至 48 位，仅限英文字母、数字、点、下划线和短横线'
+ if(name.length>90)return '姓名最多 90 字'
+ return ''
+}))
+async function importUsers(){
+ const rows=entries.value.map(({login,name,role},i)=>{
+  const target=targets.value[i]||undefined
+  return {login,name,role:roles[role],...(role==='家长'?{child:target}:{room:target})}
+ })
+ created.value=await props.api('members',rows)
+ txt.value='';targets.value=[];single.value.login='';single.value.name=''
  search.value='';filter.value=''
 }
 async function issue(param:string){
@@ -95,16 +111,46 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <fieldset :disabled="busy">
 <section id="enroll" v-if="admin">
 <h3>账号建档</h3>
-<p>每行一人，可从表格复制三列。支持教师、学生、家长，单次最多 100 人。</p>
+<div class="modes">
+<button :aria-pressed="!batch" @click="batch=false">单个创建</button>
+<button :aria-pressed="batch" @click="batch=true">批量导入</button>
+</div>
+<template v-if="!batch">
+<label>身份<select v-model="single.role" aria-label="新账号身份"><option v-for="(_,role) in roles" :key="role">{{role}}</option></select></label>
+<label>登录账号<input v-model.trim="single.login" autocomplete="off" placeholder="例如 lin01" maxlength="48"></label>
+<label>姓名<input v-model.trim="single.name" autocomplete="off" placeholder="填写姓名" maxlength="90"></label>
+</template>
+<template v-else>
+<p>每行一人，最多 100 人。预览后可逐行选班或绑定已建档的学生。修改名单后需重新选择。</p>
 <a href="/api/v1/admin/template.xlsx" download>下载 Excel 模板</a>
 <label>导入 XLSX 预览（最多 1 MB）<input type="file" accept=".xlsx" @change="preview"></label>
-<textarea v-model="txt" aria-label="账号预览"  placeholder="账号,姓名,身份&#10;lin01,林小雨,学生"></textarea>
-<button :disabled="!txt.trim()" @click="perform(importUsers,'已处理，请查看下方逐条结果',true)">创建账号</button>
+<textarea v-model="txt" aria-label="账号预览" placeholder="账号,姓名,身份&#10;lin01,林小雨,学生"></textarea>
+</template>
+<p class="invalid" v-if="entries.length>100">一次最多创建 100 个账号</p>
+<div v-else :class="{assignments:batch}">
+<div v-for="(entry,i) in entries" :key="i">
+<strong v-if="batch">{{i+1}}. {{entry.name}} · {{entry.login}} · {{entry.role}}</strong>
+<label v-if="entry.role==='家长'">绑定学生（可选）
+<select v-model="targets[i]" :aria-label="'绑定学生 '+(i+1)">
+<option :value="undefined">暂不绑定</option>
+<option v-for="s in children" :key="s.id" :value="s.id">{{s.name}} · {{s.login}}</option>
+</select></label>
+<label v-else-if="entry.role==='教师'||entry.role==='学生'">{{entry.role==='教师'?'任教班级':'就读班级'}}（可选）
+<select v-model="targets[i]" :aria-label="'选择班级 '+(i+1)">
+<option :value="undefined">暂不分班</option>
+<option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option>
+</select></label>
+<p class="invalid" v-if="accountErrors[i]&&(batch||single.login&&single.name)">{{accountErrors[i]}}</p>
+</div>
+</div>
+<p v-if="entries.some(x=>x.role==='教师')">教师创建后即可登录。选班后默认可查看该班，其他权限在「教师授权」中设置。</p>
+<p v-if="entries.some(x=>x.role==='家长')">请先核实监护关系。绑定后家长即可查看该学生已公布的成绩。新学生请先单独建档。</p>
+<button class="create" :disabled="!entries.length||entries.length>100||accountErrors.some(Boolean)" @click="perform(importUsers,'已处理，请查看下方逐条结果',true)">创建账号</button>
 <div v-if="created.length" class="results">
 <p>新建 {{created.filter(x=>x.password).length}} 个，跳过 {{created.filter(x=>!x.password).length}} 个。已有账号密码不变。</p>
 <p v-if="created.some(x=>x.password)">初始密码仅本次显示，请单独安全交付。登录时填写账号，请勿使用姓名。</p>
 <div v-for="(r,i) in created" :key="i">
-<strong>{{r.login}}</strong> · {{r.status==='待审核'?'创建时待审核':r.status}}
+<strong>{{r.login}}</strong> · {{r.status}}
 <button @click="find(r.login)">查找账号</button>
 <div v-if="r.password">初始密码 <code>{{r.password}}</code></div>
 </div>
@@ -113,7 +159,7 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <Operations ref="ops" v-if="admin" :people="me.people" :rooms="me.rooms" :room="room" :api="api" :epoch="epoch" @reload="emit('reload')"/>
 <section id="accounts" v-if="admin">
 <h3>机构账号 · {{matches.length}} 个</h3>
-<p>跨班级查询教师、学生和家长。新教师审核通过后可登录，学生入班和家长绑定需单独办理。</p>
+<p>跨班级查询教师、学生和家长。管理员新建的账号可直接登录。</p>
 <div class="filters"><input type="search" aria-label="搜索账号或姓名" placeholder="搜索账号或姓名" v-model="search">
 <select v-model="filter" aria-label="筛选身份"><option value="">全部身份</option>
 <option v-for="(value,label) in roles" :value="value" :key="value">{{label}}</option></select></div>
@@ -183,4 +229,8 @@ button,a{display:inline-flex;margin:9px 8px 5px 0;background:#ddf7ed;font-weight
 .account,.results>div{border-top:1px solid #deebe7;padding:10px 0}
 .account button{flex:none;margin:0}.account span{font-size:14px;color:#486a68}.account .attention{color:#9a4410;font-weight:bold}
 .results code{user-select:all}
+.modes button[aria-pressed=true],button.create{color:white;background:#006953}
+.assignments{max-height:360px;overflow:auto}
+.assignments>div{padding:12px 0;border-top:1px solid #dcebe7}
+#enroll label{margin:10px 0 0}.invalid{color:#ae202b}
 </style>

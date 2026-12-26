@@ -67,6 +67,12 @@ def test_office(db):
     assert 'password' not in a.post('members',json=batch).json()[0]
     creds=dict(login='newteacher',password=made['password'])
     assert s.post('auth/login',json=dict(creds,password='wrong')).status_code==401
+    assert not a.get('office').json()['pending']
+    assert s.post('auth/login',json=creds).is_success
+    assert s.get('me').json()['role']=='teacher'
+    s=client('student2')
+    # Earlier releases created teachers in pending state.
+    query(db,"UPDATE members SET active=false,approval='pending' WHERE account=(SELECT id FROM users WHERE login='newteacher')")
     pending_login=s.post('auth/login',json=creds)
     assert pending_login.status_code==403 and '待审核' in pending_login.json()['detail']
     pending=a.get('office').json()['pending'][0]
@@ -546,7 +552,7 @@ def test_account_directory(db):
     directory=a.get('office').json()['accounts']
     users={x['login']:x for x in directory}
     assert all(x['login'] in users for x in batch)
-    assert not users['add_teacher']['active']
+    assert users['add_teacher']['active']
     assert all(x['password'] not in str(directory) for x in made)
     assert 'add_student' not in client('other_admin').get('office').text
     for role in ('teacher','student','parent'):
@@ -556,6 +562,7 @@ def test_account_directory(db):
         assert c.post('auth/login',json=item).is_success
         assert c.get('me').json()['rooms']==[]
     t=users['add_teacher']['id']
+    query(db,"UPDATE members SET active=false,approval='pending' WHERE id=:t",t=t)
     assert a.patch('teachers/'+t,json={'approve':False}).is_success
     c=TestClient(app,base_url='https://testserver/api/v1/',headers={'X-Qinghe':'1'})
     result=c.post('auth/login',json=made[0])
@@ -564,3 +571,33 @@ def test_account_directory(db):
     assert any(x['id']==t and x['approval']=='rejected' for x in a.get('office').json()['accounts'])
     assert a.post('admin/reset/'+users['add_student']['id']).is_success
     assert '临时密码' in a.get('office').text
+
+
+def test_assign_on_creation(db):
+    admin=client('admin')
+    other=client('other_admin').get('me').json()
+    room,second=[x['id'] for x in admin.get('me').json()['rooms']]
+    teacher=dict(login='teacher99',name='新老师',role='teacher',room=room)
+    student=dict(login='student99',name='新同学',role='student',room=room)
+    parent=dict(login='parent99',name='新家长',role='parent')
+    foreign=next(x['id'] for x in other['people'] if x['role']=='student')
+    assert client('teacher').post('members',json=[teacher]).status_code==403
+    for invalid in [dict(student,room=other['rooms'][0]['id']),dict(parent,child=foreign),
+                    dict(parent,room=room),dict(parent,child=admin.get('me').json()['id'])]:
+        assert admin.post('members',json=[teacher,invalid]).status_code==422
+    made=admin.post('members',json=[teacher,student]).json()
+    def enter(row):
+        c=TestClient(app,base_url='https://testserver/api/v1/',headers={'X-Qinghe':'1'})
+        assert c.post('auth/login',json={'login':row['login'],'password':row['password']}).is_success
+        me=c.get('me').json()
+        assert [r['id'] for r in me['rooms']]==[room]
+        return me
+    t,s=map(enter,made)
+    assert t['rooms'][0]['permissions']==['view']
+    assert not admin.get('office').json()['pending']
+    parent['child']=s['id']
+    p=enter(admin.post('members',json=[parent]).json()[0])
+    assert [x['id'] for x in p['people']]==[s['id']]
+    duplicate=admin.post('members',json=[dict(student,room=second)]).json()[0]
+    assert 'password' not in duplicate
+    enter(made[1])
