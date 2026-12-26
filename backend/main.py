@@ -24,7 +24,7 @@ async def invalid_input(request,exc):
 
 api='/api/v1'
 dummy=hasher.hash(secrets.token_hex())
-permissions=['view','publish','grade','record','edit','export','approve','teach','enroll']
+permissions=['view','publish','grade','record','edit','export','approve','teach']
 
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
@@ -125,46 +125,23 @@ def me(m=ME,db=DB):
     return dict(m,people=people,rooms=rooms(m,db))
 
 def rooms(m,db):
-    return query(db,'''SELECT c.id,c.name,a.permissions FROM classes c
+    return query(db,'''SELECT c.id,c.name,CASE WHEN a.role='teacher' THEN :rights ELSE a.permissions END permissions FROM classes c
       LEFT JOIN access a ON a.room=c.id AND a.member=:m
       WHERE c.org=:o AND (:role='admin' OR (:role='student' AND a.member IS NOT NULL)
-      OR (:role='teacher' AND 'view'=ANY(a.permissions))
+      OR (:role='teacher' AND a.member IS NOT NULL)
       OR EXISTS(SELECT 1 FROM guardians g JOIN access x ON x.member=g.child
         JOIN members child ON child.id=g.child WHERE child.active AND x.room=c.id AND g.parent=:m))
-      ORDER BY c.name''',o=m.org,m=m.id,role=m.role).all()
+      ORDER BY c.name''',rights=permissions,o=m.org,m=m.id,role=m.role).all()
 
 @app.get(api+'/classes/{room}')
 def detail(room:UUID,m=ME,db=DB):
     if room not in [r.id for r in rooms(m,db)]:
         raise HTTPException(403,'无权查看此班级')
-    return query(db,'''SELECT a.member,u.name,a.role,a.permissions FROM access a JOIN members x
+    return query(db,'''SELECT a.member,u.name,a.role,CASE WHEN a.role='teacher' THEN :rights ELSE a.permissions END permissions FROM access a JOIN members x
       ON x.id=a.member JOIN users u ON u.id=x.account WHERE x.active AND a.room=:r AND
       (:role IN ('admin','teacher') OR a.role='teacher' OR a.member=:m OR
        EXISTS(SELECT 1 FROM guardians WHERE parent=:m AND child=a.member)) ORDER BY a.role,u.name''',
-      r=room,m=m.id,role=m.role).all()
-
-class Grant(BaseModel):
-    teacher:UUID
-    permissions:list[str]
-
-@app.put(api+'/classes/{room}/staff')
-def grant(room:UUID,body:Grant,m=ME,db=DB):
-    if m.role!='admin':
-        raise HTTPException(403,'仅管理员可授权')
-    p=body.permissions
-    if set(p)-set(permissions) or (p and 'view' not in p):
-        raise HTTPException(422,'权限组合无效')
-    if not query(db,"""SELECT 1 FROM members m JOIN classes c ON m.org=c.org
-      WHERE m.org=:o AND m.active AND m.role='teacher' AND m.id=:t AND c.id=:r""",
-      o=m.org,t=body.teacher,r=room).first():
-        raise HTTPException(404,'班级或教师不存在')
-    if p:
-        query(db,"""INSERT INTO access VALUES(:o,:r,:t,'teacher',:p)
-          ON CONFLICT(room,member) DO UPDATE SET permissions=excluded.permissions""",o=m.org,r=room,t=body.teacher,p=p)
-    else:
-        query(db,'DELETE FROM access WHERE room=:r AND member=:t',r=room,t=body.teacher)
-    query(db,"INSERT INTO audit(actor,action,target) VALUES(:a,'staff',:t)",a=m.id,t=f'{room}/{body.teacher}/{p}')
-    return {'ok':True}
+      r=room,m=m.id,role=m.role,rights=permissions).all()
 
 Name=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=90)]
 
@@ -234,7 +211,7 @@ def create_accounts(records:Annotated[list[Account],Field(min_length=1,max_lengt
         audit(db,m,'create',u.id)
         status='已创建'
         if a.room:
-            rights=['view'] if a.role=='teacher' else []
+            rights=permissions if a.role=='teacher' else []
             query(db,'INSERT INTO access(org,room,member,role,permissions) VALUES(:o,:r,:m,:role,:p)',
                   o=m.org,r=a.room,m=member,role=a.role,p=rights)
             audit(db,m,'建档分班',f'{member} / {a.room}')
@@ -275,48 +252,89 @@ def rename(room:UUID,body:ClassName,m=ME,db=DB):
     query(db,'UPDATE classes SET name=:n WHERE id=:r',n=body.name,r=room)
     return {'ok':True}
 
-@app.post(api+'/invites')
-def invite(room:UUID|None=None,child:UUID|None=None,m=ME,db=DB):
-    if bool(room)==bool(child):
-        raise HTTPException(422,'请选择班级或孩子')
-    if room:
-        manage(db,m,room,'enroll')
-    else:
-        admin(m)
-        require(query(db,"SELECT id FROM members WHERE org=:o AND id=:c AND role='student' AND active",o=m.org,c=child).first())
-    code=secrets.token_hex(6)
-    query(db,'INSERT INTO invites(digest,org,room,child,issuer) VALUES(:d,:o,:r,:c,:m)',
-          d=digest(code),o=m.org,r=room,c=child,m=m.id)
-    return {'code':code}
+class Application(BaseModel):
+    room:UUID|None=None
+    login:Name|None=None
+    name:Name|None=None
 
-class Code(BaseModel):
-    code:Name
+def check_target(db,org,member,room,child):
+    person=query(db,"SELECT role FROM members WHERE id=:m AND org=:o AND active FOR UPDATE",
+                 m=member,o=org).first()
+    require(person and bool(room)!=bool(child))
+    if room:
+        require(person.role in ('teacher','student') and query(db,
+            "SELECT 1 FROM classes WHERE id=:r AND org=:o",r=room,o=org).first())
+        if query(db,"SELECT 1 FROM access WHERE member=:m AND (room=:r OR role='student')",
+                 m=member,r=room).first():
+            raise HTTPException(409,'学生已有班级，请联系管理员转班' if person.role=='student' else '已任教该班')
+    else:
+        require(person.role=='parent' and query(db,
+            "SELECT 1 FROM members WHERE id=:c AND org=:o AND role='student' AND active",c=child,o=org).first())
+        if query(db,'SELECT 1 FROM guardians WHERE parent=:m AND child=:c',m=member,c=child).first():
+            raise HTTPException(409,'已绑定该学生')
+    return person.role
 
 @app.post(api+'/requests')
-def apply(body:Code,m=ME,db=DB):
-    item=query(db,"""UPDATE invites SET applicant=:m,status='pending' WHERE digest=:d AND org=:o
-         AND status='unused' AND expires>now() AND ((room IS NOT NULL AND :role='student')
-         OR (child IS NOT NULL AND :role='parent')) RETURNING room,child""",
-         m=m.id,d=digest(body.code.lower()),o=m.org,role=m.role).first()
-    if not item:
-        raise HTTPException(422,'邀请码无效、已使用或已过期')
+def apply(body:Application,m=ME,db=DB):
+    child=None
+    if m.role=='parent':
+        match=query(db,"""SELECT x.id FROM members x JOIN users u ON u.id=x.account
+            WHERE x.org=:o AND x.active AND x.role='student' AND u.login=:l AND u.name=:n""",
+            o=m.org,l=body.login,n=body.name).first()
+        if not match or body.room:
+            raise HTTPException(422,'请核对本机构学生账号和姓名')
+        child=match.id
+    check_target(db,m.org,m.id,body.room,child)
+    if query(db,"""SELECT 1 FROM invites WHERE applicant=:m AND status='pending'
+             AND (:student OR room=:r OR child=:c)""",m=m.id,student=m.role=='student',r=body.room,c=child).first():
+        raise HTTPException(409,'已有待审批的申请，请勿重复提交')
+    query(db,"""INSERT INTO invites(digest,org,room,child,issuer,applicant,status)
+          VALUES(:d,:o,:r,:c,:m,:m,'pending')""",d=secrets.token_hex(32),o=m.org,r=body.room,c=child,m=m.id)
+    return {'ok':True}
+
+def assign_member(db,m,member,room,child):
+    role=check_target(db,m.org,member,room,child)
+    if room:
+        query(db,"INSERT INTO access VALUES(:o,:r,:m,:role,:p)",o=m.org,r=room,m=member,
+              role=role,p=permissions if role=='teacher' else [])
+    else:
+        query(db,'INSERT INTO guardians(org,parent,child) VALUES(:o,:m,:c)',o=m.org,m=member,c=child)
+    query(db,"""UPDATE invites SET status=CASE WHEN room=:r OR child=:c THEN 'approved' ELSE 'rejected' END
+          WHERE applicant=:m AND status='pending' AND (:student OR room=:r OR child=:c)""",
+          m=member,student=role=='student',r=room,c=child)
+    audit(db,m,'确认归属',f'{member} / {room or child}')
+
+class Assignment(BaseModel):
+    member:UUID
+    room:UUID|None=None
+    child:UUID|None=None
+
+@app.post(api+'/admin/assign')
+def direct(body:Assignment,m=ME,db=DB):
+    admin(m)
+    assign_member(db,m,body.member,body.room,body.child)
+    return {'ok':True}
+
+@app.delete(api+'/admin/staff/{room}/{teacher}')
+def remove_teacher(room:UUID,teacher:UUID,m=ME,db=DB):
+    admin(m)
+    require(query(db,"DELETE FROM access WHERE org=:o AND room=:r AND member=:t AND role='teacher' RETURNING member",
+                  o=m.org,r=room,t=teacher).first())
+    audit(db,m,'解除任教',f'{teacher} / {room}')
     return {'ok':True}
 
 @app.patch(api+'/requests/{key}')
 def decide(key:str,body:Decision,m=ME,db=DB):
-    x=query(db,"SELECT * FROM invites WHERE org=:o AND digest=:d AND status='pending' FOR UPDATE",
+    admin(m)
+    x=query(db,"""SELECT i.* FROM invites i JOIN members x ON x.id=i.applicant
+            WHERE i.org=:o AND i.digest=:d AND i.status='pending' FOR UPDATE OF x""",
             o=m.org,d=key).first()
-    if not x:
+    if not x or not query(db,"SELECT 1 FROM invites WHERE digest=:d AND status='pending' FOR UPDATE",d=key).first():
         raise HTTPException(409,'申请已处理或不存在')
-    if x.room:
-        manage(db,m,x.room,'enroll')
-        if body.approve:
-            query(db,"INSERT INTO access VALUES(:o,:r,:a,'student','{}') ON CONFLICT DO NOTHING",o=m.org,r=x.room,a=x.applicant)
+    if body.approve:
+        assign_member(db,m,x.applicant,x.room,x.child)
     else:
-        admin(m)
-        if body.approve:
-            query(db,'INSERT INTO guardians(org,parent,child) VALUES(:o,:a,:c) ON CONFLICT DO NOTHING',o=m.org,a=x.applicant,c=x.child)
-    query(db,'UPDATE invites SET status=:s WHERE digest=:d',s='approved' if body.approve else 'rejected',d=key)
+        query(db,"UPDATE invites SET status='rejected' WHERE digest=:d",d=key)
     audit(db,m,'request:'+str(body.approve),key)
     return {'ok':True}
 
@@ -334,13 +352,17 @@ def office(m=ME,db=DB):
             WHERE x.org=:o AND x.role!='admin'
             ORDER BY (x.approval='pending') DESC,u.login""",o=m.org).all()
         pending=[x for x in accounts if x.approval=='pending']
-    requests=query(db,"""SELECT i.digest,i.status,u.name,u.login,c.name room,CASE WHEN :admin OR i.status='approved' THEN k.name ELSE '待核验学生' END child FROM invites i
+    requests=query(db,"""SELECT i.digest,i.status,x.role,u.name,u.login,c.name room,CASE WHEN :admin THEN k.login END child_login,CASE WHEN :admin OR i.status='approved' THEN k.name ELSE '待核验学生' END child FROM invites i
         JOIN members x ON x.id=i.applicant JOIN users u ON u.id=x.account
         LEFT JOIN classes c ON c.id=i.room LEFT JOIN members s ON s.id=i.child LEFT JOIN users k ON k.id=s.account
-        WHERE i.org=:o AND (i.applicant=:m OR (i.status='pending' AND (:admin OR EXISTS(
-        SELECT 1 FROM access a WHERE a.room=i.room AND a.member=:m AND 'enroll'=ANY(a.permissions)
-        AND 'view'=ANY(a.permissions)))))""",o=m.org,m=m.id,admin=m.role=='admin').all()
-    return dict(pending=pending,requests=requests,accounts=accounts)
+        WHERE i.org=:o AND (i.applicant=:m OR (i.status='pending' AND :admin))""",o=m.org,m=m.id,admin=m.role=='admin').all()
+    available=[]
+    if m.role=='teacher' or (m.role=='student' and not rooms(m,db)):
+        available=query(db,"""SELECT id,name FROM classes c WHERE org=:o
+            AND NOT EXISTS(SELECT 1 FROM access WHERE member=:m AND room=c.id)
+            AND NOT EXISTS(SELECT 1 FROM invites WHERE applicant=:m AND room=c.id AND status='pending')
+            ORDER BY name""",o=m.org,m=m.id).all()
+    return dict(available=available,pending=pending,requests=requests,accounts=accounts)
 
 class Lesson(BaseModel):
     unit:Name

@@ -8,7 +8,8 @@ const admin=props.me.role==='admin',teacher=props.me.role==='teacher'
 const base='classes/'+props.room
 const rights=computed(()=>props.me.rooms.find(x=>x.id===props.room)?.permissions??[])
 const pending=ref<Row[]>([]),requests=ref<Row[]>([]),progress=ref<Row[]>([]),books=ref<Row[]>([])
-const txt=ref(''),created=ref<Row[]>([]),roomName=ref(''),child=ref(''),code=ref(''),issued=ref('')
+const txt=ref(''),created=ref<Row[]>([]),roomName=ref(''),targetRoom=ref(''),childLogin=ref(''),childName=ref('')
+const available=ref<Row[]>([]),waiting=computed(()=>requests.value.some(x=>x.status==='pending'))
 const title=ref(''),edition=ref(''),lines=ref(''),file=ref<File>(),book=ref('')
 const lesson=ref(''),date=ref(new Date(Date.now()+28800000).toISOString().slice(0,10))
 const notice=ref(''),busy=ref(false)
@@ -33,7 +34,7 @@ function find(login:string){
 const states:Record<string,string>={pending:'待审批',approved:'已通过',rejected:'已拒绝'}
 async function load(){
  const data=await props.api('office')
- requests.value=data.requests;pending.value=data.pending;accounts.value=data.accounts
+ available.value=data.available;requests.value=data.requests;pending.value=data.pending;accounts.value=data.accounts
  if(props.room)progress.value=await props.api(base+'/progress')
  if(teacher)books.value=await props.api('books')
 }
@@ -88,8 +89,11 @@ async function importUsers(){
  txt.value='';targets.value=[];single.value.login='';single.value.name=''
  search.value='';filter.value=''
 }
-async function issue(param:string){
- issued.value=(await props.api('invites?'+param,{})).code
+function apply(){
+ perform(async()=>{
+  await props.api('requests',props.me.role==='parent'?{login:childLogin.value,name:childName.value}:{room:targetRoom.value})
+  targetRoom.value=childLogin.value=childName.value=''
+ },'申请已提交，请等待管理员审批')
 }
 async function addBook(){
  const lessons=lines.value.trim().split('\n').map(line=>{
@@ -143,7 +147,7 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <p class="invalid" v-if="accountErrors[i]&&(batch||single.login&&single.name)">{{accountErrors[i]}}</p>
 </div>
 </div>
-<p v-if="entries.some(x=>x.role==='教师')">教师创建后即可登录。选班后默认可查看该班，其他权限在「教师授权」中设置。</p>
+<p v-if="entries.some(x=>x.role==='教师')">教师创建后即可登录。选班后自动获得本班教学权限。</p>
 <p v-if="entries.some(x=>x.role==='家长')">请先核实监护关系。绑定后家长即可查看该学生已公布的成绩。新学生请先单独建档。</p>
 <button class="create" :disabled="!entries.length||entries.length>100||accountErrors.some(Boolean)" @click="perform(importUsers,'已处理，请查看下方逐条结果',true)">创建账号</button>
 <div v-if="created.length" class="results">
@@ -177,23 +181,31 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <button :disabled="!roomName" @click="perform(()=>api('classes',{name:roomName}),'已创建',true)">新建班级</button>
 <button :disabled="!roomName||!room" @click="perform(()=>api(base,{name:roomName},'PATCH'),'已改名',true)">重命名当前班级</button>
 </section>
-<section v-if="admin||rights.includes('enroll')">
-<h3>发放邀请码</h3><p>单人单次使用，24 小时内有效。申请后仍需审核。</p>
-<button v-if="room" @click="perform(()=>issue('room='+room),'入班码已生成')">生成当前班入班码</button>
-<template v-if="admin">
-<select v-model="child"><option value="">请选择要绑定的学生</option><option v-for="s in me.people.filter(x=>x.role==='student')" :value="s.id">{{s.name}} · {{s.id.slice(0,6)}}</option></select>
-<button :disabled="!child" @click="perform(()=>issue('child='+child),'绑定码已生成')">生成家长绑定码</button></template>
-<h2 v-if="issued">{{issued}}</h2>
+<section v-if="!admin" id="apply">
+<h3>{{teacher?'申请任教班级':me.role==='student'?'申请加入班级':'申请绑定学生'}}</h3>
+<template v-if="me.role==='parent'">
+<p>已绑定孩子：{{me.people.map(x=>x.name).join("、")||"暂无"}}</p>
+<label>学生账号<input v-model.trim="childLogin"></label>
+<label>学生姓名<input v-model.trim="childName"></label>
+<button :disabled="!childLogin||!childName" @click="apply">提交绑定申请</button>
+</template>
+<p v-else-if="!teacher&&room">已加入{{me.rooms[0].name}}。每名学生仅限一个班级，如需转班请联系管理员。</p>
+<p v-else-if="!teacher&&waiting">入班申请待审批，请勿重复申请。</p>
+<template v-else>
+<p>{{teacher?'可分别申请多个班级，通过后自动获得该班教学权限。':'每名学生只能加入一个班级。'}}</p>
+<select v-if="available.length" v-model="targetRoom" aria-label="申请班级"><option value="">选择本机构班级</option>
+<option v-for="r in available" :key="r.id" :value="r.id">{{r.name}}</option></select>
+<p v-else>暂无可申请的班级</p>
+<button v-if="available.length" :disabled="!targetRoom" @click="apply">提交申请</button>
+</template>
 </section>
-<section v-if="!teacher&&!admin"><h3>{{me.role==='student'?'加入班级':'绑定孩子'}}</h3>
-<p v-if="me.role==='parent'">已绑定孩子：{{me.people.map(x=>x.name).join("、")||"暂无"}}</p>
-<input placeholder="输入机构发放的专属邀请码" v-model.trim="code"><button :disabled="!code" @click="perform(async()=>{await api('requests',{code});code=''},'已提交申请')">提交申请</button></section>
-<section id="reviews"><h3>{{teacher||admin?'待审核':'申请记录'}}</h3>
+<section id="reviews"><h3>{{admin?'归属审批中心':'申请记录'}}</h3>
+<p v-if="admin&&requests.length">批准前请核实申请人身份和监护关系。</p>
 <p v-if="!pending.length&&!requests.length">暂无记录</p>
 <div v-for="x in pending">教师 · {{x.name}}（{{x.login}}）
 <button @click="decide('teachers/'+x.id,true)">通过</button><button @click="decide('teachers/'+x.id,false)">拒绝</button></div>
-<div v-for="x in requests">{{x.name}}（{{x.login}}） · {{x.room?'入班 '+x.room:'绑定 '+x.child}}
-<template v-if="teacher||admin"><button @click="decide('requests/'+x.digest,true)">通过</button><button @click="decide('requests/'+x.digest,false)">拒绝</button></template>
+<div v-for="x in requests" :key="x.digest">{{roleNames[x.role]}} · {{x.name}}（{{x.login}}） · {{x.room?(x.role==='teacher'?'任教 ':'入班 ')+x.room:'绑定 '+x.child}}{{x.child_login?'（'+x.child_login+'）':''}}
+<template v-if="admin"><button @click="decide('requests/'+x.digest,true)">通过</button><button @click="decide('requests/'+x.digest,false)">拒绝</button></template>
 <small v-else>{{states[x.status]}}</small></div></section>
 <section v-if="teacher"><h3>新建教材</h3>
 <input placeholder="教材名称" v-model.trim="title"><input placeholder="版本" v-model.trim="edition">

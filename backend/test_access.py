@@ -38,13 +38,12 @@ def test_access(db):
     for c in [t,s,p]:
         assert c.get('classes/'+second).status_code==403
     assert o.get('classes/'+room).status_code==403
-    grant='classes/'+room+'/staff'
-    data={'teacher':t.get('me').json()['id'],'permissions':[]}
-    assert s.put(grant,json=data).status_code==403
-    assert o.put(grant,json=data).status_code==404
-    assert a.put(grant,json=data).is_success
+    tid=t.get('me').json()['id']
+    remove='admin/staff/'+room+'/'+tid
+    assert s.delete(remove).status_code==o.delete(remove).status_code==403
+    assert a.delete(remove).is_success
     assert t.get('classes/'+room).status_code==403
-    assert a.put(grant,json=dict(data,permissions=['view'])).is_success
+    assert a.post('admin/assign',json=dict(member=tid,room=room)).is_success
     assert t.get('classes/'+room).is_success
     query(db,'DELETE FROM guardians')
     assert p.get('classes/'+room).status_code==403
@@ -81,18 +80,37 @@ def test_office(db):
     a=client('admin')
     room=a.post('classes',json={'name':'测试班'}).json()['id']
     assert a.patch('classes/'+room,json={'name':'三班'}).is_success
-    assert a.put('classes/'+room+'/staff',json={'teacher':t.get('me').json()['id'],'permissions':['view','enroll']}).is_success
-    code=t.post('invites?room='+room).json()
-    assert p.post('requests',json=code).status_code==422
-    assert s.post('requests',json=code).is_success
-    assert s.post('requests',json=code).status_code==422
+    assert room in [x['id'] for x in t.get('office').json()['available']]
+    assert t.post('requests',json=dict(room=room)).is_success
+    assert t.post('requests',json=dict(room=room)).status_code==409
+    assert t.get('classes/'+room).status_code==403
+    path='requests/'+a.get('office').json()['requests'][0]['digest']
+    assert t.patch(path,json={'approve':True}).status_code==403
+    assert a.patch(path,json={'approve':True}).is_success
+    assert a.patch(path,json={'approve':True}).status_code==409
+    assert len(t.get('me').json()['rooms'])==2
+    assert t.get('classes/'+room+'/papers').is_success
+    student=s.get('me').json()
+    sid=student['id']
+    assert s.post('requests',json=dict(room=room)).status_code==409
+    assert a.post('admin/assign',json=dict(member=sid,room=room)).status_code==409
+    assert a.post('admin/move/'+sid,json=dict(source=student['rooms'][0]['id'],destination=None)).is_success
+    foreign=client('other_admin').get('me').json()['rooms'][0]['id']
+    assert s.post('requests',json=dict(room=foreign)).status_code==403
+    assert s.post('requests',json=dict(room=room)).is_success
+    assert s.post('requests',json=dict(room=student['rooms'][0]['id'])).status_code==409
     assert s.get('classes/'+room).status_code==403
-    path='requests/'+t.get('office').json()['requests'][0]['digest']
-    assert t.patch(path,json={'approve':True}).is_success
-    assert t.patch(path,json={'approve':True}).status_code==409
+    path='requests/'+a.get('office').json()['requests'][0]['digest']
+    assert t.patch(path,json={'approve':True}).status_code==403
+    assert a.patch(path,json={'approve':False}).is_success
+    assert s.post('requests',json=dict(room=room)).is_success
+    path='requests/'+a.get('office').json()['requests'][0]['digest']
+    assert a.patch(path,json={'approve':True}).is_success
     assert s.get('classes/'+room).is_success
-    code=a.post('invites?child='+s.get('me').json()['id']).json()
-    assert p.post('requests',json=code).is_success
+    assert p.post('requests',json=dict(login='other_student2',name='王乐')).status_code==422
+    assert p.post('requests',json=dict(login='student2',name='错误')).status_code==422
+    assert p.post('requests',json=dict(login='student2',name='王乐')).is_success
+    assert p.get('classes/'+room).status_code==403
     path='requests/'+a.get('office').json()['requests'][0]['digest']
     assert t.patch(path,json={'approve':True}).status_code==403
     assert a.patch(path,json={'approve':True}).is_success
@@ -276,7 +294,7 @@ def test_insights(db):
     for c in (s,p,other,client('other_teacher')):
         assert c.get(base).status_code==403
     assert other.get(person).status_code==403
-    assert t.get(base+'?output=xlsx').status_code==403
+    assert t.get(base+'?output=xlsx').is_success
     assert p.get(person+'&output=xlsx').status_code==403
     assert s.get(person).json()['average'] is None
     now=datetime.now(timezone.utc)
@@ -305,7 +323,6 @@ def test_insights(db):
     assert [x['status'] for x in j['topics']]==['重点复习','样本不足']
     assert p.get(person+'&days=7').json()['assigned']==0
     assert p.get(person+'&output=pdf').content.startswith(b'%PDF')
-    query(db,"UPDATE access SET permissions=array_append(permissions,'export') WHERE member=:m",m=me['id'])
     assert t.get(base+'?output=xlsx').content.startswith(b'PK')
     log=base+'/corrections/'+paper+'/0'
     assert s.post(log,json=dict(content='review')).status_code==403
@@ -426,15 +443,10 @@ def test_messages(db):
     approval=dict(status='approved',reply='已登记')
     assert p.put(l,json=approval).status_code==403
     assert t.put(q,json=approval).status_code==409
-    grant=dict(teacher=tid,permissions=['view'])
-    assert a.put(root+'/staff',json=grant).is_success
-    assert t.put(l,json=approval).status_code==403
-    assert len(t.get(path).json())==1
     assert t.put(q,json=dict(status='answered',reply='先看时间状语')).is_success
     assert not s.get(path).json()[0]['seen']
     assert p.put(q+'/seen').status_code==403
     assert s.put(q+'/seen').is_success and s.get(path).json()[0]['seen']
-    assert a.put(root+'/staff',json=dict(grant,permissions=['view','approve'])).is_success
     assert t.put(l,json=approval).is_success
     assert t.put(l,json=dict(approval,status='rejected')).status_code==409
     assert p.get(path).json()[0]['status']=='approved'
@@ -593,7 +605,7 @@ def test_assign_on_creation(db):
         assert [r['id'] for r in me['rooms']]==[room]
         return me
     t,s=map(enter,made)
-    assert t['rooms'][0]['permissions']==['view']
+    assert {'view','publish','export','approve','grade'} <= set(t['rooms'][0]['permissions'])
     assert not admin.get('office').json()['pending']
     parent['child']=s['id']
     p=enter(admin.post('members',json=[parent]).json()[0])

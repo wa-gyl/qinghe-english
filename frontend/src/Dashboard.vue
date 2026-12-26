@@ -62,7 +62,7 @@ const cards=computed(()=>{
    <span>{{me.name}}，你好</span>
    <h1>{{title}}</h1>
    <div v-if="admin">全机构 · {{count('parent')}} 个家长账号</div>
-   <div v-else-if="!room">{{teacher?'暂未分配教学班级':student?'使用邀请码加入班级':'使用邀请码绑定孩子'}}</div>
+   <div v-else-if="!room">{{teacher?'暂未分配教学班级':student?'在教务管理中申请加入班级':'在教务管理中申请绑定孩子'}}</div>
    <div v-else-if="student&&upcoming">{{upcoming.title}}<br>截止 · {{new Date(upcoming.due).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}}</div>
    <div v-else-if="student">{{items&&!items.length?'还没有作业，去课堂听一听吧':'每天读一句英语，试着跟小禾一起说。'}}</div>
    <div v-else-if="teacher">{{room.name}} · {{new Date(now).toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})}}</div>
@@ -86,7 +86,9 @@ const cards=computed(()=>{
   <button v-if="room&&grade" @click="go('.grading')"><ClipboardCheck/>批改作业</button>
   <button v-if="room&&(student||me.role==='parent'||grade)" @click="go('.insight')"><ChartNoAxesCombined/>{{me.role==='parent'?'切换孩子与周期':'查看学情'}}</button>
   <button v-if="room&&!admin" @click="go('.inbox')"><MessagesSquare/>{{teacher?'问答与审批':student?'问老师':'申请请假'}}</button>
-  <button v-if="admin&&room" class="lead" @click="go('#roster')"><Users/>教师授权</button>
+  <button v-if="admin" @click="go('#reviews')"><Users/>归属审批</button>
+  <button v-else-if="!student||!room" @click="go('#apply')"><Users/>{{teacher?'申请任教':student?'申请入班':'申请绑定'}}</button>
+  <button v-if="admin&&room" class="lead" @click="go('#roster')"><Users/>任教管理</button>
   <button v-if="admin" @click="go('#settings')"><School/>班级设置</button>
   <button v-if="admin" @click="go('#accounts')"><Users/>机构账号</button>
   <button v-if="admin" @click="go('#operations')"><Users/>账号与学籍</button>

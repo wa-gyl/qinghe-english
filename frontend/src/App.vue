@@ -8,12 +8,11 @@ import Grading from "./Grading.vue"
 import Papers from "./Papers.vue"
 import Office from './Office.vue'
 import {ref,computed} from 'vue'
-import {BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Check,Eye,EyeOff} from 'lucide-vue-next'
-type Person={id:string,name:string,role:string,member?:string,permissions?:string[]}
+import {BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Eye,EyeOff} from 'lucide-vue-next'
+type Person={id:string,name:string,role:string,login?:string,member?:string,permissions?:string[]}
 type Me=Person & {institution:string,people:Person[],rooms:Person[]}
 const roles:Record<string,string>={admin:'管理员',teacher:'教师',student:'学生',parent:'家长'}
-const labels:Record<string,string>={view:'查看班级',publish:'发布作业',grade:'批改作业',record:'登记成绩',edit:'修改成绩',export:'导出成绩',approve:'请假审批',enroll:'入班审核',teach:'登记授课进度'}
-const me=ref<Me>(),room=ref(''),teacher=ref(''),members=ref<Person[]>([]),rights=ref<string[]>([])
+const me=ref<Me>(),room=ref(''),teacher=ref(''),members=ref<Person[]>([])
 const login=ref(''),password=ref(''),newPass=ref(''),change=ref(false),show=ref(false),busy=ref(false),msg=ref('')
 const papers=ref<InstanceType<typeof Papers>>()
 const grading=ref<InstanceType<typeof Grading>>()
@@ -43,14 +42,11 @@ async function run(action:()=>Promise<void>){
  try{await action()}catch(e){msg.value=(e as Error).message}
  finally{busy.value=false;password.value=''}
 }
-function sync(){
- rights.value=[...(members.value.find(m=>m.member===teacher.value)?.permissions??[])]
-}
+const assigned=computed(()=>members.value.some(x=>x.member===teacher.value))
 async function select(id:string){
  if(room.value!==id)classroom.value=false
- room.value=id;members.value=[];rights.value=[]
+ room.value=id;members.value=[]
  if(id) members.value=await api('classes/'+id)
- sync()
 }
 async function refresh(){
  const m:Me=await api('me')
@@ -64,8 +60,11 @@ async function enter(){
  show.value=false;await refresh()
 }
 async function save(){
- await api('classes/'+room.value+'/staff',{teacher:teacher.value,permissions:rights.value},'PUT')
- await select(room.value);msg.value='权限已保存'
+ if(assigned.value){
+  if(!confirm('确认解除该教师在当前班级的任教关系？该班教学权限将立即撤销。'))return
+  await api('admin/staff/'+room.value+'/'+teacher.value,undefined,'DELETE')
+ }else await api('admin/assign',{member:teacher.value,room:room.value})
+ await refresh();msg.value='任教关系已更新'
 }
 async function update(){
  await api('me/password',{current:password.value,new:newPass.value},'PUT')
@@ -103,17 +102,15 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <Papers ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <Grading ref="grading" :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
 <Insights ref="report" v-if="room && me.role!=='admin' && (me.role!=='parent'||members.length>0)" :key="me.id+room" :room="room" :role="me.role" :uid="me.id" :members="members" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
-<p v-if="!room">暂无可查看的班级，请联系机构确认。</p>
+<p v-if="!room">暂无可查看的班级。</p>
 <div v-else id="roster" class="grid">
 <section><h3>{{me.rooms.find(x=>x.id===room)?.name}} · {{admin||me.role==='teacher'?'班级成员':'师生信息'}}</h3>
 <div class="person" v-for="x in members" :key="x.member"><i>{{x.name[0]}}</i>{{x.name}}<small>{{roles[x.role]}}</small></div>
 <p v-if="!members.length">暂无可显示成员</p></section>
-<section v-if="admin"><h3>教师授权</h3>
-<select v-model="teacher" @change="sync" aria-label="教师"><option v-for="t in me.people.filter(x=>x.role==='teacher')" :value="t.id" :key="t.id">{{t.name}}</option></select>
-<label class="item" v-for="(v,k) in labels" :key="k"><input type="checkbox" :disabled="busy||(k!=='view'&&!rights.includes('view'))" :value="k" v-model="rights" @change="!rights.includes('view')&&(rights=[])">{{v}}</label>
-<p>取消查看班级并保存，将撤销该班全部权限。</p>
-<button class="primary" :disabled="busy||!teacher" @click="run(save)">保存权限</button></section>
-<section v-if="me.role==='teacher'"><h3>本班已授权</h3><div class="item" v-for="k in me.rooms.find(x=>x.id===room)?.permissions" :key="k"><Check/>{{labels[k]}}</div></section>
+<section v-if="admin"><h3>教师任教管理 · {{current?.name}}</h3>
+<select v-model="teacher" aria-label="教师"><option v-for="t in me.people.filter(x=>x.role==='teacher')" :value="t.id" :key="t.id">{{t.name}} · {{t.login}}</option></select>
+<p>任教后自动获得本班教学权限，包括作业、成绩、学情、教材及请假审批。</p>
+<button class="primary" :disabled="busy||!teacher" @click="run(save)">{{assigned?'解除任教':'安排任教'}}</button></section>
 </div>
 <Office ref="office" :key="me.id+room" :epoch="epoch" :me="me" :room="room" :api="api" @reload="run(refresh)"/>
 </div></main>
