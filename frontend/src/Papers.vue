@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,ref,watch,onBeforeUnmount} from 'vue'
+import {h,nextTick,computed,ref,watch,onBeforeUnmount} from 'vue'
 import {FileText,Plus,ChevronRight} from 'lucide-vue-next'
 const props=defineProps<{room:string,name:string,teacher:boolean,epoch:number,api:(path:string,body?:object,method?:string)=>Promise<any>}>()
 const base='classes/'+props.room+'/papers'
@@ -19,6 +19,7 @@ const photos=ref<{id:string,question:number}[]>([])
 const photoURL=computed(()=>'classes/'+props.room+'/grading/'+id.value+'/photos')
 const types={text:'文本题',choice:'单项选择',blank:'填空题',spelling:'单词拼写',translation:'翻译',essay:'英语作文',photo:'拍照题'}
 function changeType(q:Q,e:Event){
+ server.value={}
  q.kind=(e.target as HTMLSelectElement).value
  q.options=q.kind==='choice'?['','']:[]
  q.key=''
@@ -40,6 +41,74 @@ function removePhoto(key:string){
 }
 const total=computed(()=>form.value.questions.reduce((s,x)=>s+Number(x.points),0))
 const letters='ABCDEFGH'
+const editor=ref<HTMLElement>()
+const checked=ref(false),cutoff=ref(0),server=ref<Record<string,string>>({})
+const issues=computed(()=>{
+ const fields:Record<string,string>={...server.value}
+ if(!checked.value)return fields
+ const f=form.value
+ if(!f.title.trim())fields.title='请填写作业标题'
+ else if(f.title.length>100)fields.title='作业标题最多 100 字'
+ if(!categories.includes(f.category))fields.category='请选择作业分类'
+ const opens=Date.parse(f.opens),due=Date.parse(f.due)
+ if(!Number.isFinite(opens))fields.opens='请填写开放时间'
+ if(!Number.isFinite(due))fields.due='请填写截止时间'
+ else if(due<=opens)fields.due='截止时间必须晚于开放时间'
+ else if(cutoff.value&&due<=cutoff.value)fields.due='截止时间已过，请选择以后的时间'
+ if(!f.questions.length||f.questions.length>150)fields.questions='请保留 1 至 150 道题'
+ f.questions.forEach((q,i)=>{
+  const path='questions.'+i+'.'
+  if(!q.stem.trim())fields[path+'stem']='请填写第 '+(i+1)+' 题的题干'
+  else if(q.stem.length>6000)fields[path+'stem']='题干最多 6000 字'
+  if(!Number.isInteger(q.points)||q.points<1||q.points>100)fields[path+'points']='请输入 1 至 100 的整数'
+  if(q.key.length>3000)fields[path+'key']='教师答案最多 3000 字'
+  if(q.options.length||q.kind==='choice'){
+   if(q.options.length<2||q.options.length>8)fields[path+'kind']='选择题需要 2 至 8 个选项'
+   q.options.forEach((v,j)=>{if(!v.trim())fields[path+'options.'+j]='请填写选项 '+letters[j]})
+   const key=q.key.trim()
+   if(key&&(key.length!==1||!letters.slice(0,q.options.length).includes(key)))
+    fields[path+'key']='请填写一个选项字母 A 至 '+letters[q.options.length-1]+'，或留空'
+  }
+ })
+ return fields
+})
+const issueCount=computed(()=>Object.keys(issues.value).length)
+function field(name:string){
+ return {name,'aria-invalid':!!issues.value[name],'aria-describedby':issues.value[name]?'err-'+name:undefined}
+}
+function Hint({name}:{name:string}){
+ return issues.value[name]?h('span',{class:'hint',id:'err-'+name},issues.value[name]):null
+}
+function resetChecks(){
+ checked.value=false;server.value={}
+}
+function edit(e:Event){
+ dirty.value=true
+ delete server.value[(e.target as HTMLInputElement).name]
+}
+async function locate(){
+ preview.value=false
+ await nextTick()
+ const input=editor.value?.querySelector<HTMLElement>('[aria-invalid=true]')
+ input?.focus({preventScroll:true})
+ const target=input??editor.value
+ target?.scrollIntoView({block:'center'})
+}
+function validate(publish:boolean){
+ const f=form.value
+ for(const q of f.questions)if(q.options.length)q.key=q.key.trim().toUpperCase()
+ cutoff.value=publish?Date.now():0
+ checked.value=true
+ if(issueCount.value){
+  locate()
+  return false
+ }
+ return true
+}
+function showPreview(){
+ error.value=info.value=''
+ if(validate(true))preview.value=true
+}
 let timer:number|undefined
 let saving:Promise<void>|undefined
 const time=(s:string)=>new Date(s).toLocaleString('zh-CN',{hour12:false})
@@ -49,12 +118,18 @@ watch(()=>props.epoch,()=>list().catch(fail),{immediate:true})
 async function task(fn:()=>Promise<void>){
  if(busy.value)return
  busy.value=true;error.value='';info.value=''
- try{await fn()}catch(e){fail(e)}finally{busy.value=false}
+ try{await fn()}catch(e){
+  const fields=(e as {fields?:Record<string,string>}).fields
+  if(props.teacher&&fields&&Object.keys(fields).length){server.value=fields;locate()}
+  else fail(e)
+ }finally{busy.value=false}
 }
 function start(){
+ resetChecks()
  id.value=crypto.randomUUID();form.value=empty();preview.value=false;error.value=info.value=''
 }
 function open(p:Item){
+ resetChecks()
  task(async()=>{
   const v=await props.api(base+'/'+p.id)
   if(props.teacher){
@@ -78,6 +153,7 @@ function importPaper(e:Event){
  if(!file || (form.value.questions.some(q=>q.stem)&&!confirm('重新导入将替换当前题目，继续？')))return
  task(async()=>{
   const r=await props.api(base+'/extract?filename='+encodeURIComponent(file.name),file,'POST')
+  resetChecks()
   Object.assign(form.value,r,{filename:file.name,title:form.value.title||file.name.split('.')[0]})
   if(!r.questions.length)form.value.questions=[blank()]
   dirty.value=true;info.value='本地提取完成。请核对题目、答案及缺失图片，未编号内容请手工补录。'
@@ -86,11 +162,12 @@ function importPaper(e:Event){
 async function ai(){
  if(!confirm('会把提取的文字（可能包含答案）发送至机构配置的模型，替换编辑区。请确认已获授权并已脱敏。'))return
  const r=await props.api(base+'/recognize',{original:form.value.original})
+ resetChecks()
  form.value.questions=r.questions;dirty.value=true;info.value='模型已返回，请逐题确认。'
 }
 async function save(publish=false){
  const f=form.value
- if(!f.opens||!f.due)throw Error('请填写开放和截止时间')
+ if(!validate(publish))return
  const v=await props.api(base+'/'+id.value,{...f,opens:new Date(f.opens).toISOString(),due:new Date(f.due).toISOString()},'PUT')
  f.revision=v.revision;dirty.value=false;info.value='草稿已保存'
  if(publish){
@@ -148,9 +225,17 @@ defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，
 </template>
 <fieldset v-else :disabled="busy">
 <template v-if="teacher&&!preview">
-<div @input="dirty=true" @change="dirty=true">
-<div class="pair"><input placeholder="填写作业标题" v-model="form.title"><select v-model="form.category"><option v-for="v in categories">{{v}}</option></select></div>
-<div class="pair"><label>开放时间<input type="datetime-local" v-model="form.opens"></label><label>截止时间<input type="datetime-local" v-model="form.due"></label></div>
+<div ref="editor" @input="edit" @change="edit">
+<p v-if="issueCount" class="problem" role="alert">有 {{issueCount}} 处需要修改，请检查标红的字段。</p>
+<Hint name="questions"/><Hint name="original"/><Hint name="filename"/>
+<div class="pair">
+<label>作业标题 *<input v-bind="field('title')" placeholder="填写作业标题" v-model="form.title"><Hint name="title"/></label>
+<label>作业分类 *<select v-bind="field('category')" v-model="form.category"><option v-for="v in categories">{{v}}</option></select><Hint name="category"/></label>
+</div>
+<div class="pair">
+<label>开放时间 *<input v-bind="field('opens')" type="datetime-local" v-model="form.opens"><Hint name="opens"/></label>
+<label>截止时间 *<input v-bind="field('due')" type="datetime-local" v-model="form.due"><Hint name="due"/></label>
+</div>
 <div class="editor">
 <aside><h4>原卷文字</h4><input type="file" accept=".docx,.ppt,.pptx" @change="importPaper">
 <p>{{form.filename||'可手动出题，或导入 DOCX、PPT、PPTX'}}</p>
@@ -158,20 +243,27 @@ defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，
 <button :disabled="!form.original" @click="task(ai)">使用机构 AI 重新整理</button>
 <p>仅提取文字，不保留版式。原件和参考答案不会发给学生。</p></aside>
 <div><article v-for="(q,i) in form.questions" :key="i">
-<div class="line"><b>第 {{i+1}} 题</b><button :disabled="form.questions.length===1" @click="form.questions.splice(i,1);dirty=true">移除</button></div>
-<select :value="q.options.length?'choice':q.kind||'text'" @change="changeType(q,$event)"><option v-for="(v,k) in types" :value="k">{{v}}</option></select>
+<div class="line"><b>第 {{i+1}} 题</b><button :disabled="form.questions.length===1" @click="form.questions.splice(i,1);dirty=true;server={}">移除</button></div>
+<select v-bind="field('questions.'+i+'.kind')" :value="q.options.length?'choice':q.kind||'text'" @change="changeType(q,$event)"><option v-for="(v,k) in types" :value="k">{{v}}</option></select><Hint :name="'questions.'+i+'.kind'"/>
 <p v-if="q.kind==='photo'">请在题干写明打印卷或练习册的页码和题号。</p>
 <p v-if="q.kind==='blank'||q.kind==='spelling'">忽略首尾空格与大小写，多种答案用 | 隔开。</p>
-<textarea placeholder="输入题目，不要包含答案" v-model="q.stem"/>
-<div v-for="(_,j) in q.options" class="line">{{letters[j]}}<input v-model="q.options[j]" placeholder="选项"><button v-if="q.options.length>2" @click="q.options.splice(j,1);q.key='';dirty=true">删除</button></div>
+<textarea v-bind="field('questions.'+i+'.stem')" placeholder="输入题目，不要包含答案" v-model="q.stem"/>
+<Hint :name="'questions.'+i+'.stem'"/>
+<div v-for="(_,j) in q.options">
+<div class="line">{{letters[j]}}<input v-bind="field('questions.'+i+'.options.'+j)" v-model="q.options[j]" placeholder="选项"><button v-if="q.options.length>2" @click="q.options.splice(j,1);q.key='';dirty=true;server={}">删除</button></div>
+<Hint :name="'questions.'+i+'.options.'+j"/>
+</div>
 <button v-if="q.options.length&&q.options.length<8" @click="q.options.push('');dirty=true">＋ 添加选项</button>
-<div class="pair"><label>教师答案 · 可留空<input placeholder="留空转人工" v-model="q.key"></label><label>分值<input type="number" min="1" max="100" v-model.number="q.points"></label></div>
+<div class="pair">
+<label>教师答案 · 可留空<input v-bind="field('questions.'+i+'.key')" :placeholder="q.options.length?'填写选项字母或留空':'留空转人工'" v-model="q.key"><Hint :name="'questions.'+i+'.key'"/></label>
+<label>分值 *<input v-bind="field('questions.'+i+'.points')" type="number" min="1" max="100" v-model.number="q.points"><Hint :name="'questions.'+i+'.points'"/></label>
+</div>
 </article><button @click="form.questions.push(blank());dirty=true">＋ 添加题目</button></div>
 </div></div>
-<div class="line actions"><span>总分 {{total}}</span><button @click="task(()=>save())">保存草稿</button><button class="green" @click="preview=true">预览学生版</button></div>
+<div class="line actions"><span>总分 {{total}}</span><button @click="task(()=>save())">保存草稿</button><button class="green" @click="showPreview">预览学生版</button></div>
 </template>
 <template v-else>
-<h2>{{form.title}}</h2><p>{{form.category}} · {{total}} 分 · {{time(form.due)}} 截止</p>
+<h2>{{form.title}}</h2><p v-if="teacher">发布班级 · {{name}}</p><p>{{form.category}} · {{total}} 分 · {{time(form.due)}} 截止</p>
 <p v-if="form.receipt">已提交 · 回执 {{form.receipt}}</p><p v-else-if="form.closed">已截止，仅供查看</p>
 <article v-for="(q,i) in form.questions" :key="i">
 <strong>{{i+1}}. {{q.stem}}</strong>　<small>{{q.points}} 分</small>
@@ -192,7 +284,7 @@ defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，
 <div v-if="!teacher&&!frozen" class="line"><button @click="flush">保存进度</button><button class="green" @click="task(submit)">提交作业</button></div>
 </template>
 </fieldset>
-<p role="status" v-if="busy||error||info">{{busy?'正在处理…':error||info}}</p>
+<p role="status" :class="{problem:error}" v-if="busy||error||info">{{busy?'正在处理…':error||info}}</p>
 </section></template>
 <style scoped>
 .papers{margin:18px 0;overflow-wrap:anywhere}.line,.row,h3{display:flex;align-items:center;gap:10px}.line{justify-content:space-between}.row{width:100%;border-top:1px solid #ddebe5;text-align:left;color:#123347;padding:16px 0}.row span{flex:1}small{display:block;font-size:13px;margin-top:6px}em{font-size:14px;font-style:normal;color:teal}h3{margin:0}.green{background:#00785f;color:white}fieldset{border:0;min-width:0;padding:0;margin:15px 0}
@@ -203,4 +295,7 @@ input:not([type=radio]),textarea,select{width:100%;min-width:0;padding:11px;bord
 textarea{min-height:95px;resize:vertical}label{margin:8px 0}.opt{display:flex;align-items:center;gap:10px;background:white;padding:13px;border-radius:9px;font-size:16px}
 .opt input{flex:none;accent-color:#00785f;width:18px;height:18px}.actions{flex-wrap:wrap}p[role=status]{background:#fff3d8;color:#764614;padding:12px;position:sticky;bottom:10px}
 @media(max-width:700px){.editor,.pair{grid-template-columns:minmax(0,1fr);gap:0}aside{position:static}pre{max-height:180px}.papers{padding:14px}article{padding:12px}}
+[aria-invalid=true]{border-color:#c32231!important;background:#fff3f3;box-shadow:0 0 0 1px #c32231}
+.papers :deep(.hint){display:block;color:#b2182b;font-size:14px;margin:2px 0 8px}
+.papers p.problem{background:#fff0f0;color:#a61325;border-left:4px solid #c32231;padding:12px}
 </style>

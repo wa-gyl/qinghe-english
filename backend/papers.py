@@ -12,6 +12,7 @@ import ai
 import olefile
 from defusedxml import ElementTree
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, AwareDatetime
 from db import query
 
@@ -113,6 +114,34 @@ def answer_marker(text):
     text=re.sub(r'[\u200b-\u200f\ufeff]', '', unicodedata.normalize('NFKC',text))
     return re.search(r'参考答案|答案\s*(?:[:为是]|[A-H]\b)|正确选项|解析\s*:|\b(?:correct\s+(?:answer|option)\s*(?:is\b|:)|answer\s*key\b|answers?\s*(?:is\b|:))',text,re.I)
 
+def input_errors(errors):
+    messages={'title':'请填写作业标题（最多 100 字）','category':'请选择作业分类',
+              'opens':'请填写有效的开放时间','due':'请填写有效的截止时间',
+              'questions':'请填写 1 至 150 道题','kind':'请选择题型','stem':'请填写题干（最多 6000 字）',
+              'points':'分值须为 1 至 100 的整数','options':'选择题最多 8 个选项',
+              'key':'教师答案最多 3000 字','original':'原卷文字最多 60000 字','filename':'文件名最多 180 字'}
+    fields={}
+    for err in errors:
+        loc=err['loc'][1:]
+        if loc and loc[-1] in messages:
+            fields['.'.join(map(str,loc))]=messages[loc[-1]]
+    return {'detail':next(iter(fields.values()),'请检查作业内容'),'fields':fields}
+
+
+def visible_errors(title,questions):
+    fields={}
+    hint='疑似包含答案，请移到教师答案栏'
+    if answer_marker(title):
+        fields['title']=hint
+    for i,q in enumerate(questions):
+        if answer_marker(q['stem']):
+            fields[f'questions.{i}.stem']=hint
+        for j,option in enumerate(q['options']):
+            if answer_marker(option):
+                fields[f'questions.{i}.options.{j}']=hint
+    return fields
+
+
 def recognize(raw):
     if not ai.configured():
         raise HTTPException(503,'未配置模型，请继续使用本地解析')
@@ -182,7 +211,7 @@ def routes(ME,DB,manage,require):
         require(row)
         return row
 
-    @router.put('/{paper}')
+    @router.put('/{paper}',name='save_paper')
     def save(room:UUID,paper:UUID,body:Paper,m=ME,db=DB):
         require(m.role=='teacher')
         access(m,db,room)
@@ -225,13 +254,16 @@ def routes(ME,DB,manage,require):
     def publish(room:UUID,paper:UUID,body:Revision,m=ME,db=DB):
         require(m.role=='teacher')
         access(m,db,room)
-        row=query(db,'''SELECT title,questions FROM papers WHERE room=:r AND id=:p AND owner=:m
-           AND revision=:v AND published IS NULL AND due>clock_timestamp() FOR UPDATE''',
+        row=query(db,'''SELECT title,questions,due<=clock_timestamp() expired FROM papers WHERE room=:r AND id=:p AND owner=:m
+           AND revision=:v AND published IS NULL FOR UPDATE''',
            r=room,p=paper,m=m.id,v=body.revision).first()
         if not row:
             raise HTTPException(409,'已过期、已发布或版本有变更')
-        if answer_marker(row.title) or any(answer_marker(x) for q in row.questions for x in [q['stem'],*q['options']]):
-            raise HTTPException(422,'标题、题干或选项包含疑似答案，请移到教师答案栏')
+        fields=visible_errors(row.title,row.questions)
+        if row.expired:
+            fields['due']='截止时间已过，请选择以后的时间'
+        if fields:
+            return JSONResponse({'detail':next(iter(fields.values())),'fields':fields},422)
         query(db,'UPDATE papers SET published=now() WHERE id=:p',p=paper)
         rows=query(db,'''INSERT INTO attempts(paper,student) SELECT :p,a.member FROM access a
             JOIN members m ON m.id=a.member WHERE a.room=:r AND a.role='student' AND m.active RETURNING student''',p=paper,r=room).all()

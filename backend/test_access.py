@@ -118,9 +118,15 @@ def test_paper_lifecycle(db):
     data=dict(title='Unit 4',category='课堂测试',opens=now.isoformat(),due=(now+timedelta(days=1)).isoformat(),
               questions=[dict(stem='Read',key='SECRET',options=[]),dict(stem='Pick',options=['go','goes'],key='B')],
               original='private-source')
+    missing=t.put(path,json=dict(data,title='',questions=[dict(stem='',points=0,key='private-key')]))
+    assert missing.status_code==422
+    assert set(missing.json()['fields'])=={'title','questions.0.stem','questions.0.points'}
+    assert 'private-key' not in missing.text
     risky=base+'/'+str(uuid4())
     assert t.put(risky,json=dict(data,questions=[dict(stem='Read. 答案是Ｂ')])).is_success
-    assert t.post(risky+'/publish',json={'revision':1}).status_code==422
+    blocked=t.post(risky+'/publish',json={'revision':1})
+    assert blocked.status_code==422 and 'questions.0.stem' in blocked.json()['fields']
+    assert not s.get(base).json()
     assert t.put(path,json=data).json()['revision']==1
     assert not s.get(base).json()
     assert s.get(path).status_code==403

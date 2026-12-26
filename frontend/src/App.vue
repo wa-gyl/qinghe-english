@@ -31,7 +31,7 @@ async function api(path:string,body?:object,method=body?'POST':'GET'){
  const res=await fetch('/api/v1/'+path,{method,headers:{'Content-Type':body instanceof File?'application/octet-stream':'application/json','X-Qinghe':'1'},body:body instanceof File?body:JSON.stringify(body)})
  const v=await res.json()
  if(res.status===401)clear()
- if(!res.ok)throw Error(typeof v.detail==='string'?v.detail:'请检查输入内容')
+ if(!res.ok)throw Object.assign(Error(typeof v.detail==='string'?v.detail:'请检查输入内容'),{fields:v.fields})
  return v
 }
 function clear(){

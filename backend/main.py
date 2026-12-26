@@ -18,6 +18,8 @@ from db import engine, query, hasher, root
 app=FastAPI(title='青禾英语',docs_url=None,redoc_url=None)
 @app.exception_handler(RequestValidationError)
 async def invalid_input(request,exc):
+    if request.method=='PUT' and request.scope['route'].name=='save_paper':
+        return JSONResponse(papers.input_errors(exc.errors()),422)
     return JSONResponse({"detail":"请检查输入内容"},422)
 
 api='/api/v1'
