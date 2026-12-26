@@ -25,6 +25,7 @@ const classroom=ref(false)
 const lesson=ref<InstanceType<typeof Classroom>>()
 function canLeave(){return papers.value?.canLeave()!==false && lesson.value?.leave()!==false}
 const epoch=ref(0)
+const resetting=ref(false)
 const admin=computed(()=>me.value?.role==='admin')
 async function api(path:string,body?:object,method=body?'POST':'GET'){
  const res=await fetch('/api/v1/'+path,{method,headers:{'Content-Type':body instanceof File?'application/octet-stream':'application/json','X-Qinghe':'1'},body:body instanceof File?body:JSON.stringify(body)})
@@ -34,7 +35,7 @@ async function api(path:string,body?:object,method=body?'POST':'GET'){
  return v
 }
 function clear(){
- classroom.value=false;me.value=undefined;members.value=[];room.value=teacher.value=password.value=newPass.value='';change.value=show.value=false
+ resetting.value=false;classroom.value=false;me.value=undefined;members.value=[];room.value=teacher.value=password.value=newPass.value='';change.value=show.value=false
 }
 async function run(action:()=>Promise<void>){
  if(busy.value)return
@@ -57,7 +58,9 @@ async function refresh(){
  epoch.value++;await select(m.rooms.find(x=>x.id===room.value)?.id??m.rooms[0]?.id??'')
 }
 async function enter(){
- await api('auth/login',{login:login.value,password:password.value})
+ const result=await api('auth/login',{login:login.value,password:password.value,replacement:resetting.value?newPass.value:undefined})
+ if(result.reset){resetting.value=true;show.value=false;msg.value='请再次输入临时密码并设置新密码';return}
+ resetting.value=false;newPass.value=''
  show.value=false;await refresh()
 }
 async function save(){
@@ -75,12 +78,12 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <main v-if="!me||change" class="welcome">
 <section class="art"><small>QINGHE  /  ENGLISH</small><h1>每天，学一点英语。</h1><p>Every day is a new page.</p><div class="sun"></div><div class="hill"></div><div class="hill front"></div><BookOpen class="book"/></section>
 <form @submit.prevent="run(change?update:enter)">
-<h2>{{change?'修改密码':'欢迎回来'}}</h2><p>{{change?'修改后所有设备需要重新登录。':'使用机构分配的账号登录'}}</p>
-<label v-if="!change">账号<div><UserRound/><input autocomplete="username" required v-model.trim="login" placeholder="请输入账号"></div></label>
-<label>{{change?'当前密码':'密码'}}<div><LockKeyhole/><input autocomplete="current-password" :type="show?'text':'password'" required v-model="password" placeholder="请输入密码"><button type="button" aria-label="显示或隐藏密码" @click="show=!show"><EyeOff v-if="show"/><Eye v-else/></button></div></label>
-<label v-if="change">新密码<div><input type="password" autocomplete="new-password" required minlength="10" v-model="newPass" placeholder="至少 10 个字符"></div></label>
-<button class="primary" :disabled="busy">{{busy?'请稍候':change?'确认修改':'登录'}}<ArrowRight/></button>
-<p v-if="!change">忘记密码？请联系机构管理员。</p></form></main>
+<h2>{{resetting?'设置新密码':change?'修改密码':'欢迎回来'}}</h2><p>{{change?'修改后所有设备需要重新登录。':'使用机构分配的账号登录'}}</p>
+<label v-if="!change">账号<div><UserRound/><input autocomplete="username" required v-model.trim="login" :readonly="resetting" placeholder="请输入账号"></div></label>
+<label>{{resetting?'临时密码':change?'当前密码':'密码'}}<div><LockKeyhole/><input autocomplete="current-password" :type="show?'text':'password'" required v-model="password" placeholder="请输入密码"><button type="button" aria-label="显示或隐藏密码" @click="show=!show"><EyeOff v-if="show"/><Eye v-else/></button></div></label>
+<label v-if="change||resetting">新密码<div><input type="password" autocomplete="new-password" required minlength="10" v-model="newPass" placeholder="至少 10 个字符"></div></label>
+<button class="primary" :disabled="busy">{{busy?'请稍候':resetting?'改密并登录':change?'确认修改':'登录'}}<ArrowRight/></button>
+<button type="button" v-if="resetting" @click="clear();msg=''">返回登录</button><p v-else-if="!change">忘记密码？请联系机构管理员。</p></form></main>
 <main v-else class="workspace">
 <div class="room-bar">
 <small>{{me.institution}} · {{roles[me.role]}}端</small>

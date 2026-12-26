@@ -273,6 +273,7 @@ def routes(ME,DB,manage,require,audit):
     def ask(room:UUID,deck:UUID,body:Question,m=ME,db=DB):
         page=student_page(db,m,room,deck,body.revision,body.page)
         if query(db,'''SELECT 1 FROM attempts a JOIN papers p ON a.paper=p.id
+            JOIN access x ON x.room=p.room AND x.member=a.student
             WHERE a.student=:m AND a.submitted IS NULL AND p.category IN ('课堂测试','单元测试','期中测试','期末测试')
             AND p.published IS NOT NULL AND p.opens<=clock_timestamp() AND p.due>clock_timestamp()''',m=m.id).first():
             raise HTTPException(423,'有正在进行的测试，暂时关闭问答')

@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import Operations from './Operations.vue'
 import {ref,computed,watch} from 'vue'
 type Row=Record<string,string>
-const props=defineProps<{me:{role:string,people:{name:string,id:string,role:string}[],rooms:{id:string,name:string,permissions?:string[]}[]},room:string,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
+const props=defineProps<{me:{role:string,people:{name:string,id:string,role:string,login?:string}[],rooms:{id:string,name:string,permissions?:string[]}[]},room:string,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
 const emit=defineEmits(['reload'])
 const admin=props.me.role==='admin',teacher=props.me.role==='teacher'
 const base='classes/'+props.room
@@ -30,6 +31,17 @@ async function perform(action:()=>Promise<unknown>,message='已保存',reload=fa
  finally{busy.value=false}
 }
 watch(()=>props.epoch,()=>load().catch(e=>notice.value=e.message),{immediate:true})
+async function preview(event:Event){
+ const input=event.target as HTMLInputElement
+ const file=input.files?.[0]
+ input.value=''
+ if(!file)return
+ if(txt.value.trim()&&!confirm('用表格内容替换当前输入？'))return
+ await perform(async()=>{
+  const rows:string[][]=await props.api('admin/preview',file)
+  txt.value=rows.map(r=>r.join('\t')).join('\n')
+ },'已读取，请核对三列后再创建账号')
+}
 async function importUsers(){
  const rows=txt.value.trim().split(/\r?\n/).filter(Boolean).map(l=>{
   const [login,name,role,...rest]=l.trim().split(/[,，\t]/).map(s=>s.trim())
@@ -62,12 +74,15 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <section v-if="admin">
 <h3>账号建档</h3>
 <p>每行一人，可从表格复制三列。支持教师、学生、家长，单次最多 100 人。</p>
-<textarea v-model="txt" placeholder="账号,姓名,身份&#10;lin01,林小雨,学生"></textarea>
+<a href="/api/v1/admin/template.xlsx" download>下载 Excel 模板</a>
+<label>导入 XLSX 预览（最多 1 MB）<input type="file" accept=".xlsx" @change="preview"></label>
+<textarea v-model="txt" aria-label="账号预览"  placeholder="账号,姓名,身份&#10;lin01,林小雨,学生"></textarea>
 <button :disabled="!txt.trim()" @click="perform(importUsers,'已完成，请保存初始密码',true)">创建账号</button>
 <div v-if="created.length"><p>初始密码仅本次显示，请单独安全交付。</p>
 <p v-for="r in created">{{r.login}} · {{r.status}} <code>{{r.password}}</code></p>
 <button @click="created=[]">隐藏密码</button></div>
 </section>
+<Operations v-if="admin" :people="me.people" :rooms="me.rooms" :room="room" :api="api" :epoch="epoch" @reload="emit('reload')"/>
 <section id="settings" v-if="admin">
 <h3>班级设置</h3>
 <input v-model.trim="roomName" placeholder="输入新班级名称">

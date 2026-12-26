@@ -54,6 +54,7 @@ ME=Depends(current)
 class Credentials(BaseModel):
     login:str=Field(min_length=1,max_length=80)
     password:str=Field(min_length=1,max_length=128)
+    replacement:str|None=Field(default=None,min_length=10,max_length=128)
 
 @app.post(api+'/auth/login')
 def login(body:Credentials,response:Response,request:Request,db=DB):
@@ -61,14 +62,24 @@ def login(body:Credentials,response:Response,request:Request,db=DB):
     query(db,"DELETE FROM failures WHERE since<now()-interval '10 minutes'")
     if query(db,'SELECT 1 FROM failures WHERE login=:l AND attempts>=8',l=key).first():
         return JSONResponse({'detail':'尝试过多，请稍后重试'},429)
-    row=query(db,'''SELECT m.id,u.password_hash FROM users u JOIN members m ON m.account=u.id
-       WHERE u.login=:l AND m.active ORDER BY m.id LIMIT 1''',l=key).first()
+    row=query(db,'''SELECT m.id,u.id account,u.password_hash,u.reset_until,u.reset_until<=now() expired FROM users u JOIN members m ON m.account=u.id
+       WHERE u.login=:l AND m.active ORDER BY m.id LIMIT 1 FOR UPDATE OF u''',l=key).first()
     try:
         hasher.verify(row.password_hash if row else dummy,body.password)
     except VerifyMismatchError:
         query(db,'INSERT INTO failures(login) VALUES(:l) ON CONFLICT(login) DO UPDATE SET attempts=failures.attempts+1',l=key)
         return JSONResponse({'detail':'账号或密码不正确'},401)
     query(db,'DELETE FROM failures WHERE login=:l',l=key)
+    if row.reset_until:
+        if row.expired:
+            raise HTTPException(403,'临时密码已过期，请联系管理员')
+        if not body.replacement:
+            return {'reset':True}
+        if body.replacement==body.password:
+            raise HTTPException(422,'新密码不能与临时密码相同')
+        query(db,'UPDATE users SET password_hash=:h,reset_until=NULL WHERE id=:u',
+              h=hasher.hash(body.replacement),u=row.account)
+        audit(db,row,'完成初次改密',row.id)
     token=secrets.token_urlsafe(32)
     query(db,'DELETE FROM sessions WHERE token_hash=:t OR expires<=now()',t=digest(request.cookies.get('sid','')))
     query(db,'INSERT INTO sessions(token_hash,member) VALUES(:t,:m)',t=digest(token),m=row.id)
@@ -100,7 +111,7 @@ def change(body:Password,m=ME,db=DB):
 def me(m=ME,db=DB):
     people=[]
     if m.role=='admin':
-        people=query(db,'''SELECT m.id,u.name,m.role FROM members m JOIN users u ON m.account=u.id
+        people=query(db,'''SELECT m.id,u.name,m.role,u.login FROM members m JOIN users u ON m.account=u.id
           WHERE m.org=:o AND m.active ORDER BY m.role,u.name''',o=m.org).all()
     if m.role=='parent':
         people=query(db,'''SELECT m.id,u.name,m.role FROM guardians g JOIN members m ON m.id=g.child
@@ -375,6 +386,8 @@ def teach(room:UUID,lesson:UUID,taught:date,m=ME,db=DB):
         raise HTTPException(404,'该班未选用此课程')
     return {'ok':True}
 
+import operations
+app.include_router(operations.routes(ME,DB,admin,require,audit,Account))
 import papers
 app.include_router(papers.routes(ME,DB,manage,require))
 import grading

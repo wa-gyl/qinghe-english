@@ -455,3 +455,77 @@ def test_ai_checks(db,monkeypatch):
         recognize('Test')
     rows=parse('（1） Hi (A) Hello (B) Bye\n(2) We ___ friends.')
     assert rows[0]['options']==['Hello','Bye'] and rows[1]['kind']=='blank'
+
+
+def test_admin_reset(db):
+    a,s,other=[client(role) for role in ('admin','student','other_admin')]
+    path='admin/reset/'+s.get('me').json()['id']
+    assert other.post(path).status_code==s.post(path).status_code==403
+    assert a.post('admin/reset/'+a.get('me').json()['id']).status_code==403
+    temp=a.post(path).json()
+    assert s.get('me').status_code==401
+    assert s.post('auth/login',json=dict(login='student',password='local-fixture')).status_code==401
+    assert s.post('auth/login',json=temp).json()=={'reset':True}
+    assert s.get('me').status_code==401
+    query(db,"UPDATE users SET reset_until=now()-interval '1 hour' WHERE login='student'")
+    assert s.post('auth/login',json=temp).status_code==403
+    temp=a.post(path).json()
+    assert s.post('auth/login',json=dict(temp,replacement=temp['password'])).status_code==422
+    assert s.post('auth/login',json=dict(temp,replacement='updated-1234')).is_success
+    assert s.get('me').is_success and s.post('auth/login',json=temp).status_code==401
+    assert temp['password'] not in a.get('admin/operations').text
+    assert other.get('admin/operations').json()['logs']==[]
+
+
+def test_move_unlink(db):
+    a,t,s,p,o=[client(r) for r in ('admin','teacher','student','parent','other_admin')]
+    assert t.get('admin/operations').status_code==403
+    student=s.get('me').json()
+    sid=student['id']
+    source=student['rooms'][0]['id']
+    dest=client('student2').get('me').json()['rooms'][0]['id']
+    base='classes/'+source
+    book=t.post('books',json=dict(title='Book',edition='A',lessons=[dict(unit='U',title='Hi')])).json()['id']
+    t.put(base+'/books/'+book)
+    lesson=t.get(base+'/progress').json()[0]['id']
+    assert t.put(base+'/progress/'+lesson+'?taught=2026-01-01').is_success
+    query(db,'INSERT INTO study_log(room,lesson,student) VALUES(:r,:l,:s)',r=source,l=lesson,s=sid)
+    path='admin/move/'+sid
+    move=dict(source=source,destination=dest)
+    assert o.post(path,json=move).status_code==403
+    assert a.post(path,json=dict(move,destination=o.get('me').json()['rooms'][0]['id'])).status_code==403
+    assert s.get(base).is_success
+    assert a.post(path,json=move).is_success
+    assert s.get(base+'/papers').status_code==p.get(base).status_code==403
+    assert query(db,'SELECT 1 FROM study_log WHERE student=:s',s=sid).first()
+    assert s.get('classes/'+dest).is_success and p.get('classes/'+dest).is_success
+    link='admin/guardians/'+p.get('me').json()['id']+'/'+sid
+    assert o.delete(link).status_code==403
+    assert a.delete(link).is_success and p.get('me').status_code==401
+    assert client('parent').get('classes/'+dest).status_code==403
+    assert a.post(path,json=dict(source=dest,destination=None)).is_success
+    assert s.get('me').json()['rooms']==[]
+
+
+def test_xlsx_preview(db):
+    from io import BytesIO
+    from openpyxl import Workbook
+    a=client('admin')
+    book=Workbook()
+    sheet=book.active
+    sheet.append(['账号','姓名','身份'])
+    sheet.append(['00123','小禾','学生'])
+    def upload():
+        stream=BytesIO()
+        book.save(stream)
+        return a.post('admin/preview',content=stream.getvalue())
+    assert upload().json()==[['00123','小禾','学生']]
+    assert not query(db,"SELECT 1 FROM users WHERE login='00123'").first()
+    sheet.append(['00123','另一人','教师'])
+    assert upload().status_code==422
+    sheet['A3']='parent123'
+    sheet['B3']='=1+1'
+    assert upload().status_code==422
+    assert a.post('admin/preview',content=b'bad').status_code==422
+    assert a.post('admin/preview',content=b'x'*1048577).status_code==413
+    assert client('student').post('admin/preview',content=b'bad').status_code==403
