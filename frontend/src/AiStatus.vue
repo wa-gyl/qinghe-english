@@ -1,62 +1,110 @@
 <script setup lang="ts">
-import {ref,onMounted} from 'vue'
+import {ref,onMounted,computed} from 'vue'
 import {Bot} from 'lucide-vue-next'
 const props=defineProps<{api:(path:string,body?:object,method?:string)=>Promise<any>}>()
-type Settings={ready:boolean,custom:boolean,enabled:boolean,has_key:boolean,endpoint:string,model:string,vision:string,tutor:boolean}
-const saved=ref<Settings>(),form=ref<Settings>(),key=ref('')
+type Version={id:number,prompt:string,enabled:boolean,created:string}
+type Settings={ready:boolean,custom:boolean,enabled:boolean,has_key:boolean,endpoint:string,model:string,vision:string,tutor:boolean,agents:Record<string,string>,active:boolean,override:boolean,prompt:string,default_prompt:string,history:Version[]}
+const saved=ref<Settings>(),form=ref<Settings>(),key=ref(''),agent=ref('default')
 const msg=ref(''),busy=ref(false),error=ref(false),dirty=ref(false)
-async function run(action:'load'|'save'|'test'){
+const main=computed(()=>agent.value==='default'),vector=computed(()=>agent.value==='embedding')
+const names=ref<Record<string,string>>({})
+const ranker=computed(()=>agent.value==='rerank')
+const service=computed(()=>vector.value||ranker.value)
+const custom=computed(()=>main.value||saved.value?.override)
+async function run(action:'load'|'save'|'test'|'inherit'|'preferences'){
  if(busy.value)return
  busy.value=true;msg.value='';error.value=false
+ const suffix='?agent='+agent.value
  try{
   if(action==='test'){
-   await props.api('admin/ai/test',{})
-   msg.value='连接成功，文本模型已返回有效 JSON。'
+   await props.api('admin/ai/test'+suffix,{})
+   msg.value=ranker.value?'重排序服务连接成功。':vector.value?'连接成功，已取得向量。':'连接成功，文本模型已返回有效 JSON。'
    return
+  }
+  if(action==='preferences'&&form.value){
+   await props.api('admin/agents/'+agent.value,{prompt:form.value.prompt,enabled:form.value.active},'PUT')
+   msg.value='教学偏好和启用状态已保存。'
+  }
+  if(action==='inherit'){
+   if(!confirm('移除该助手的独立配置和密钥？'+(service.value?'该检索服务将暂停。':'将改用机构默认模型。')))return
+   await props.api('admin/agents/'+agent.value+'/model',undefined,'DELETE')
+   msg.value='独立配置已移除。'
   }
   if(action==='save'&&form.value){
    const {endpoint,model,vision,enabled,tutor}=form.value
-   await props.api('admin/ai',{endpoint,model,vision,enabled,tutor,key:key.value},'PUT')
-   key.value=''
-   msg.value=enabled?'已保存并启用，可测试文本模型。':'已停用外部模型，保留本机构配置。'
+   await props.api('admin/ai'+suffix,{endpoint,model,vision,enabled,tutor,key:key.value},'PUT')
+   msg.value=enabled?'配置已保存，请测试连接。':'已停用并保留配置。'
   }
-  const data:Settings=await props.api('admin/ai')
+  key.value=''
+  const data:Settings=await props.api('admin/ai'+suffix)
+  names.value=data.agents
   saved.value=data
-  form.value={...data,tutor:data.custom&&data.tutor}
+  form.value=!main.value&&!data.override?{...data,endpoint:'',model:'',vision:'',enabled:true}:{...data}
   dirty.value=false
  }catch(e){msg.value=(e as Error).message;error.value=true}
  finally{busy.value=false}
 }
+function switchAgent(e:Event){
+ const el=e.target as HTMLSelectElement
+ if((dirty.value||changed.value)&&!confirm('放弃当前未保存的修改？')){el.value=agent.value;return}
+ agent.value=el.value;form.value=saved.value=undefined;key.value='';run('load')
+}
+const changed=computed(()=>form.value?.prompt!==saved.value?.prompt||form.value?.active!==saved.value?.active)
 onMounted(()=>run('load'))
 </script>
 <template>
 <section class="ai">
  <details>
-  <summary><Bot :size="20"/> AI 助教 · 模型与 API 设置
-   <span>{{saved?.ready?saved.custom?'机构模型已启用':'使用服务器配置':saved?.custom?'未启用':'使用本地功能'}}</span>
-  </summary>
-  <form v-if="form&&saved" @submit.prevent="run('save')" @input="dirty=true">
-   <p>适用于兼容 OpenAI Chat Completions 的服务。试卷整理、讲稿、批改建议和学习计划共用本机构配置。</p>
+  <summary><Bot/> AI 管理中心 · 模型与提示词 <span>{{saved?.ready?'模型已配置':'未启用或使用本地功能'}}</span></summary>
+  <label>配置范围<select :value="agent" :disabled="busy" @change="switchAgent">
+   <option value="default">机构默认模型与学生授权</option>
+   <option v-for="(name,id) in names" :key="id" :value="id">{{name}}</option>
+  </select></label>
+  <template v-if="form&&saved">
    <fieldset :disabled="busy">
-    <label>API 接口地址<input required type="url" v-model.trim="form.endpoint" placeholder="https://api.example.com/v1/chat/completions"></label>
-    <small>填写完整的公网 HTTPS 接口地址，使用默认端口。更换地址时需重新填写密钥。</small>
-    <label>API Key<input type="password" autocomplete="new-password" :required="!saved.has_key||form.endpoint!==saved.endpoint" v-model.trim="key" :placeholder="saved.has_key?'已加密保存，留空保留原密钥':'填写本机构密钥，不含 Bearer 前缀'"></label>
-    <div class="models">
-     <label>文本模型<input required maxlength="90" v-model.trim="form.model" placeholder="服务商提供的模型 ID"></label>
-     <label>视觉模型（选填）<input maxlength="90" v-model.trim="form.vision" placeholder="留空时照片批改使用文本模型"></label>
-    </div>
-    <label class="toggle"><input type="checkbox" v-model="form.enabled">启用本机构外部模型</label>
-    <label class="toggle"><input type="checkbox" v-model="form.tutor" :disabled="!form.enabled">允许 AI 为学生选择学习提示</label>
-    <small>开启学生提示后，学生问题和当前课文会发给服务商。学生只看到系统预设提示，AI 不能直接给答案。启用前请核实数据授权。</small>
-    <div class="actions">
-     <button class="primary" :disabled="!dirty">保存配置</button>
-     <button type="button" :disabled="dirty||!saved.ready" @click="run('test')">测试文本模型</button>
-    </div>
-    <small>{{dirty?'请先保存再测试。':''}}测试仅发送固定文本，可能产生模型费用。</small>
+    <fieldset v-if="!main" class="prefs" :disabled="dirty">
+     <label class="toggle"><input type="checkbox" v-model="form.active">启用{{names[agent]}}</label>
+     <template v-if="!service">
+      <label>教学提示词<textarea rows="4" maxlength="2000" v-model="form.prompt"/></label>
+      <small>仅调整教学方法和表达习惯。身份、工具权限、输出格式与学生防泄题规则由系统控制。</small>
+      <div class="actions">
+       <button @click="form.prompt=saved.default_prompt">恢复默认提示词</button>
+       <select v-if="saved.history.length" aria-label="载入历史提示词" @change="e=>{const el=e.target as HTMLSelectElement;form!.prompt=saved!.history[+el.value].prompt;el.value=''}">
+        <option value="" disabled selected>载入历史版本</option>
+        <option v-for="(v,i) in saved.history" :key="v.id" :value="i">#{{v.id}} · {{new Date(v.created).toLocaleString()}}</option>
+       </select>
+      </div>
+     </template>
+     <button class="primary" :disabled="!changed||dirty" @click="run('preferences')">保存助手设置</button>
+    </fieldset>
+    <p v-if="main">兼容 OpenAI Chat Completions。关闭默认模型总开关会暂停全部外部调用，包括独立模型。</p>
+    <p v-else-if="ranker">独立配置兼容 /rerank 的接口。查询与最多 20 个授权片段将发给该服务。异常时沿用本地排序。</p>
+    <p v-else-if="vector">需要独立配置兼容 OpenAI Embeddings 的接口。更换模型后请重新为资料生成向量。未配置时使用关键词检索。</p>
+    <p v-else>{{saved.override?'已指定独立服务商。':'当前沿用机构默认模型。如需单独指定服务商，请填写下方配置。'}}</p>
+    <form @submit.prevent="run('save')" @input="dirty=true"><fieldset :disabled="changed">
+     <label>API 接口地址<input required type="url" v-model.trim="form.endpoint" :placeholder="ranker?'https://api.example.com/v1/rerank':vector?'https://api.example.com/v1/embeddings':'https://api.example.com/v1/chat/completions'"></label>
+     <small>填写完整公网 HTTPS 地址，默认端口。首次单独配置或更换地址须填写密钥。</small>
+     <label>API Key<input type="password" autocomplete="new-password" :required="!custom||!saved.has_key||form.endpoint!==saved.endpoint" v-model.trim="key" :placeholder="custom&&saved.has_key?'已加密保存，留空保留原密钥':'不含 Bearer 前缀'"></label>
+     <div class="models">
+      <label>{{ranker?'重排序模型':vector?'向量模型':'文本模型'}}<input required maxlength="90" v-model.trim="form.model" placeholder="服务商提供的模型 ID"></label>
+      <label v-if="main||agent==='grade'">视觉模型（选填）<input maxlength="90" v-model.trim="form.vision" placeholder="照片批改使用，留空沿用文本模型"></label>
+     </div>
+     <label class="toggle"><input type="checkbox" v-model="form.enabled">{{main?'启用本机构外部模型':'启用该独立接口'}}</label>
+     <template v-if="main">
+      <label class="toggle"><input type="checkbox" v-model="form.tutor" :disabled="!form.enabled">允许 AI 为学生选择学习提示</label>
+      <small>开启后，问题、当前课文及已审核的教材片段可能发送至助教、口语、向量和重排序服务。学生只收到预设提示。请先确认数据授权。</small>
+     </template>
+     <div class="actions">
+      <button class="primary" :disabled="!dirty||changed">保存配置</button>
+      <button type="button" :disabled="dirty||changed||!saved.ready" @click="run('test')">{{ranker?'测试重排序':vector?'测试向量模型':'测试文本模型'}}</button>
+      <button type="button" v-if="!main&&saved.override" @click="run('inherit')">{{service?'移除接口配置':'改用机构默认模型'}}</button>
+     </div>
+    </fieldset></form>
+    <small>测试只发送固定示例，可能产生费用。{{busy?'正在处理…':''}}</small>
    </fieldset>
-  </form>
+  </template>
   <button v-else-if="!busy" @click="run('load')">重新加载</button>
-  <p v-if="msg||busy" role="status" :class="{error}">{{busy?'正在处理…':msg}}</p>
+  <p v-if="msg" role="status" :class="{error}">{{msg}}</p>
  </details>
 </section>
 </template>
@@ -65,9 +113,10 @@ onMounted(()=>run('load'))
 summary{cursor:pointer;font-weight:600;color:#006953}
 summary svg{vertical-align:middle;margin-right:5px}
 summary span{display:inline-block;border-radius:14px;background:#e1f6ed;font-size:13px;padding:4px 10px;margin-left:6px}
-fieldset{min-width:0;margin:0;padding:0;border:0}
+fieldset,form{min-width:0;margin:0;padding:0;border:0}
+.prefs{background:#f3f8f7;padding:12px;border-radius:12px;margin-top:12px}
 label{display:block;margin:12px 0 5px}
-input:not([type=checkbox]){display:block;width:100%;padding:12px;border:1px solid #c8dcd6;border-radius:9px;font:inherit;margin-top:6px}
+input:not([type=checkbox]),select,textarea{display:block;width:100%;padding:12px;border:1px solid #c8dcd6;border-radius:9px;font:inherit;margin-top:6px}
 .models{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:0 14px}
 .toggle,.actions{display:flex;align-items:center;gap:8px}
 .toggle input{width:18px;height:18px;flex:none}

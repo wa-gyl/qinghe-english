@@ -141,11 +141,11 @@ async function record(){
   timeout=window.setTimeout(stopRecord,60000)
  }catch{stream.getTracks().forEach(t=>t.stop());throw Error('无法启动录音')}
 }
-async function ask(){
+async function ask(text=question.value){
  const d=deck.value!
  asking.value=true;status.value='思考中';reply.value=''
  try{
-  const r=await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text:question.value})
+  const r=await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text})
   reply.value=r.source+' · '+r.text
  }finally{asking.value=false;status.value='准备好了'}
 }
@@ -197,10 +197,12 @@ async function ask(){
 <p v-if="!choices.length">未检测到该口音的设备声线，可安装语音包后重试。</p>
 <div class="line"><button :disabled="recording||!idx" @click="run(()=>turn(idx-1))"><ChevronLeft/>上一页</button>
 <button :disabled="recording||idx+1===deck.pages.length" @click="run(()=>turn(idx+1))">下一页<ChevronRight/></button></div>
-<div class="practice"><strong>跟读练习</strong><p>限 60 秒，仅本页试听。翻页或离开会清除录音。</p>
+<div class="practice"><strong>跟读练习</strong><p>限 60 秒，录音仅本页试听，不发送给模型。翻页或离开会清除录音。</p>
 <button v-if="!recording" @click="run(record)"><Mic/>{{clip?'重新录制':'开始录音'}}</button>
 <button v-else @click="stopRecord">停止录音</button>
-<audio v-if="clip&&!recording" :src="clip" controls/></div>
+<audio v-if="clip&&!recording" :src="clip" controls/>
+<button :disabled="recording||speaking" @click="run(()=>ask('请根据本页课文给我一个跟读练习方法'))">小禾口语陪练</button>
+</div>
 <ReadCheck v-if="!recording&&!speaking" :key="idx+accent" :text="page.text" :accent="accent"/>
 </div>
 <aside><div class="line"><img src="/fox.png" alt="卡通老师小禾" :class="{talk:speaking&&!paused,listen:recording,think:asking}"><b>小禾老师</b><small>{{status}}</small></div>

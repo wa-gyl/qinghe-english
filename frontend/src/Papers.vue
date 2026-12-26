@@ -159,6 +159,14 @@ function importPaper(e:Event){
   dirty.value=true;info.value='本地提取完成。请核对题目、答案及缺失图片，未编号内容请手工补录。'
  })
 }
+const topic=ref(''),count=ref(5)
+async function generate(){
+ if(!confirm('将发送主题、匹配的资料、教学进度与匿名统计。请确认已获授权。生成结果会替换当前题目，是否继续？'))return
+ const r=await props.api('classes/'+props.room+'/agents',{agent:'generate',topic:topic.value,count:count.value})
+ resetChecks()
+ form.value.questions=r.questions;dirty.value=true
+ info.value='已生成待审核题目。'+(r.sources.length?'检索来源 · '+r.sources.join(' / '):'未匹配教材，请核实范围。')
+}
 async function ai(){
  if(!confirm('会把提取的文字（可能包含答案）发送至机构配置的模型，替换编辑区。请确认已获授权并已脱敏。'))return
  const r=await props.api(base+'/recognize',{original:form.value.original})
@@ -237,7 +245,11 @@ defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，
 <label>截止时间 *<input v-bind="field('due')" type="datetime-local" v-model="form.due"><Hint name="due"/></label>
 </div>
 <div class="editor">
-<aside><h4>原卷文字</h4><input type="file" accept=".docx,.ppt,.pptx" @change="importPaper">
+<aside><h4>AI 出题</h4>
+<textarea v-model.trim="topic" maxlength="600" placeholder="出题范围、题型和难度，例如一般过去时单选题"/>
+<label>题数（1～15）<input v-model.number="count" type="number" min="1" max="15"></label>
+<button :disabled="!topic||!Number.isInteger(count)||count<1||count>15" @click="task(generate)">生成题目草稿</button>
+<h4>原卷文字</h4><input type="file" accept=".docx,.ppt,.pptx" @change="importPaper">
 <p>{{form.filename||'可手动出题，或导入 DOCX、PPT、PPTX'}}</p>
 <pre>{{form.original||'识别示例：\n1. How are you?\nA. Fine   B. Four\n2. Write about your day.'}}</pre>
 <button :disabled="!form.original" @click="task(ai)">使用机构 AI 重新整理</button>

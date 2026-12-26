@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Studio from './Studio.vue'
 import Dashboard from "./Dashboard.vue"
 import AiStatus from "./AiStatus.vue"
 import Messages from "./Messages.vue"
@@ -98,6 +99,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <AiStatus v-if="admin" :api="api"/>
 <Classroom ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
+<Studio v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
 <Messages ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
 <Papers ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <Grading ref="grading" :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>

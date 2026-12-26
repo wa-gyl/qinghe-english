@@ -162,18 +162,27 @@ class ModelConfig(BaseModel):
 
 
 @app.get(api+'/admin/ai')
-def ai_status(m=ME,db=DB):
+def ai_status(agent:str="default",m=ME,db=DB):
     admin(m)
-    c=ai.settings(db,m.org)
+    require(agent=='default' or agent in ai.agents)
+    c=ai.settings(db,m.org,agent)
     ready=ai.configured(c)
-    return dict(ready=ready,custom=c.custom,enabled=c.enabled,has_key=bool(c.custom and c.key),
+    history=query(db,"""SELECT id,prompt,enabled,created FROM agent_versions WHERE org=:o AND agent=:a
+              ORDER BY id DESC LIMIT 20""",o=m.org,a=agent).all()
+    saved=ai.profile(db,m.org,agent)
+    extra=dict(agents={k:v[0] for k,v in ai.agents.items()},history=history,
+               default_prompt=ai.agents.get(agent,('',''))[1],prompt=c.prompt,
+               active=history[0].enabled if history else True,
+               override=bool(saved))
+    return dict(ready=ready,custom=c.custom,enabled=saved.enabled if saved else c.enabled,has_key=bool(c.custom and c.key),
                 endpoint=c.endpoint if c.custom else '',model=c.model if c.custom else '',
-                vision=c.vision if c.custom else '',tutor=c.tutor)
+                vision=c.vision if c.custom else '',tutor=c.tutor,**extra)
 
 
 @app.put(api+'/admin/ai')
-def save_ai(body:ModelConfig,m=ME,db=DB):
+def save_ai(body:ModelConfig,agent:str="default",m=ME,db=DB):
     admin(m)
+    require(agent=='default' or agent in ai.agents)
     endpoint=body.endpoint.strip()
     try:
         ai.public_target(endpoint)
@@ -181,8 +190,8 @@ def save_ai(body:ModelConfig,m=ME,db=DB):
         raise HTTPException(422,str(e))
     key=body.key.strip()
     if not key:
-        old=ai.settings(db,m.org)
-        if not old.custom or old.endpoint!=endpoint or not old.key:
+        old=ai.settings(db,m.org,agent)
+        if not ai.profile(db,m.org,agent) or old.endpoint!=endpoint or not old.key:
             raise HTTPException(422,'首次配置或更换接口地址时，请重新填写 API Key')
         key=old.key
     if not key.isascii() or not key.isprintable() or ' ' in key:
@@ -191,24 +200,56 @@ def save_ai(body:ModelConfig,m=ME,db=DB):
         secret=ai.cipher(create=True).encrypt(key.encode())
     except (OSError,ValueError):
         raise HTTPException(503,'请检查服务器 .ai-key 文件和目录权限')
-    query(db,"""INSERT INTO ai_settings(org,endpoint,model,vision,secret,enabled,tutor)
-        VALUES(:o,:e,:m,:v,:s,:enabled,:t) ON CONFLICT(org) DO UPDATE SET
+    query(db,"""INSERT INTO ai_settings(org,agent,endpoint,model,vision,secret,enabled,tutor)
+        VALUES(:o,:a,:e,:m,:v,:s,:enabled,:t) ON CONFLICT(org,agent) DO UPDATE SET
         endpoint=excluded.endpoint,model=excluded.model,vision=excluded.vision,
         secret=excluded.secret,enabled=excluded.enabled,tutor=excluded.tutor""",
-        o=m.org,e=endpoint,m=body.model,v=body.vision.strip(),s=secret,enabled=body.enabled,t=body.tutor)
-    audit(db,m,'更新 AI 配置',m.org)
+        o=m.org,a=agent,e=endpoint,m=body.model,v=body.vision.strip(),s=secret,enabled=body.enabled,t=body.tutor)
+    audit(db,m,'更新 AI 配置',agent)
+    return {'ok':True}
+
+
+class Preference(BaseModel):
+    prompt:str=Field(max_length=2000)
+    enabled:bool
+
+
+@app.put(api+'/admin/agents/{agent}')
+def preference(agent:str,body:Preference,m=ME,db=DB):
+    admin(m)
+    require(agent in ai.agents)
+    query(db,'''INSERT INTO agent_versions(org,agent,prompt,enabled,editor) VALUES(:o,:a,:p,:e,:m)''',
+          o=m.org,a=agent,p=body.prompt.strip() or ai.agents[agent][1],e=body.enabled,m=m.id)
+    audit(db,m,'更新教学偏好',agent)
+    return {'ok':True}
+
+
+@app.delete(api+'/admin/agents/{agent}/model')
+def inherit(agent:str,m=ME,db=DB):
+    admin(m)
+    require(agent in ai.agents)
+    query(db,'DELETE FROM ai_settings WHERE org=:o AND agent=:a',o=m.org,a=agent)
+    audit(db,m,'移除独立模型',agent)
     return {'ok':True}
 
 
 @app.post(api+'/admin/ai/test')
-def ai_test(m=ME,db=DB):
+def ai_test(agent:str="default",m=ME,db=DB):
     admin(m)
+    require(agent=='default' or agent in ai.agents)
+    c=ai.settings(db,m.org,agent)
     try:
-        if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping',config=ai.settings(db,m.org)).get('ok') is True:
+        if agent=='rerank':
+            ai.rerank(c,'test',['test','example'],1)
+            return {'ok':True}
+        if agent=='embedding':
+            ai.embed(c,['test'])
+            return {'ok':True}
+        if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping',config=c).get('ok') is True:
             return {'ok':True}
     except ValueError:
         pass
-    raise HTTPException(502,'请检查接口地址、密钥、文本模型名称及 JSON 输出支持')
+    raise HTTPException(502,'请检查接口地址、密钥、模型名称及接口响应格式')
 
 def manage(db,m,room,permission='publish'):
     r=next((x for x in rooms(m,db) if x.id==room),None)
@@ -483,6 +524,10 @@ def teach(room:UUID,lesson:UUID,taught:date,m=ME,db=DB):
         raise HTTPException(404,'该班未选用此课程')
     return {'ok':True}
 
+import knowledge
+import agents
+app.include_router(knowledge.routes(ME,DB,require,audit))
+app.include_router(agents.routes(ME,DB,manage,require,audit))
 import operations
 app.include_router(operations.routes(ME,DB,admin,require,audit,Account))
 import papers

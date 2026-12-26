@@ -193,7 +193,7 @@ def routes(ME, DB, manage, require, audit):
         require(a.submitted and 0<=index<len(p.questions))
         files=query(db,'SELECT image FROM photos WHERE paper=:p AND student=:s AND question=:i ORDER BY added',
                     p=paper,s=student,i=index).all()
-        return suggest(p.questions[index],p.answers[index],a.answers.get(str(index),''),[x.image for x in files],ai.settings(db,m.org))
+        return suggest(p.questions[index],p.answers[index],a.answers.get(str(index),''),[x.image for x in files],ai.settings(db,m.org,'grade'))
 
     @router.put('/{paper}/reviews/{student}')
     def score(room:UUID,paper:UUID,student:UUID,body:Mark,m=ME,db=DB):

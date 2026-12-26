@@ -646,3 +646,120 @@ def test_institution_ai(db,tmp_path,monkeypatch):
     assert t.post(url,json={'original':'Test'}).json()['questions'][0]['stem']=='Write'
     assert a.put(path,json=dict(body,key='',enabled=False)).is_success
     assert t.post(url,json={'original':'Test'}).status_code==503
+
+
+def test_agent_permissions_and_retrieval(db,monkeypatch):
+    import knowledge
+    monkeypatch.delenv('AI_KEY',raising=False)
+    a,t,s,p,o=[client(r) for r in ['admin','teacher','student','parent','other_teacher']]
+    for user in (s,p):
+        assert user.get('library').status_code==403
+        assert user.post('library/search',json=dict(original='tense')).status_code==403
+    assert t.put('admin/agents/tutor',json=dict(prompt='x',enabled=True)).status_code==403
+    assert t.delete('admin/agents/lesson/model').status_code==403
+    item=dict(title='Past tense',text='We walked home yesterday.')
+    key=t.post('library',json=item).json()['id']
+    assert not a.get('library').json()['resources']
+    assert not o.get('library').json()['resources']
+    assert t.put('library/'+key,json=dict(shared=True)).is_success
+    assert a.post('library/search',json=dict(original='yesterday')).json()[0]['text']==item['text']
+    assert not o.post('library/search',json=dict(original='yesterday')).json()
+    assert a.delete('library/'+key).status_code==403
+    foreign=o.get('me').json()['id']
+    assert t.put('library/'+key,json=dict(readers=[foreign])).status_code==403
+    admin_key=a.post('library',json=dict(item,title='grammar')).json()['id']
+    assert a.put('library/'+admin_key,json=dict(readers=[t.get('me').json()['id']])).is_success
+    assert len(t.get('library').json()['resources'])==2
+    assert a.put('library/'+admin_key,json={}).is_success
+    assert len(t.get('library').json()['resources'])==1
+    room=t.get('me').json()['rooms'][0]['id']
+    book=t.post('books',json=dict(title='English',edition='1',lessons=[dict(unit='U1',title='Past')])).json()['id']
+    base='classes/'+room
+    t.put(base+'/books/'+book)
+    lesson=t.get('library').json()['lessons'][0]['id']
+    published=dict(item,lesson=lesson,student_safe=True)
+    assert t.post('library',json=dict(published,text='答案：A')).status_code==422
+    k=t.post('library',json=published).json()['id']
+    student=query(db,'SELECT * FROM members WHERE id=:s',s=s.get('me').json()['id']).one()
+    assert not knowledge.search(db,student,'walked',room)
+    assert t.put(base+'/progress/'+lesson+'?taught=2020-01-01').is_success
+    assert len(knowledge.search(db,student,'walked',room))==1
+    assert t.delete('library/'+k).is_success
+    assert not knowledge.search(db,student,'walked',room)
+
+
+def test_agent_workflow(db,tmp_path,monkeypatch):
+    import ai, httpx, json
+    monkeypatch.setattr(ai,'key_file',tmp_path/'key')
+    monkeypatch.delenv('AI_KEY',raising=False)
+    monkeypatch.setattr(ai.socket,'getaddrinfo',lambda *args,**kw:[(0,0,0,'',('1.1.1.1',443))])
+    a,t,s=client('admin'),client('teacher'),client('student')
+    room=t.get('me').json()['rooms'][0]['id']
+    base='classes/'+room+'/agents'
+    body=dict(endpoint='https://model.example/chat',key='sample',model='text',enabled=True,tutor=True)
+    assert a.put('admin/ai',json=body).is_success
+    assert a.put('admin/ai?agent=lesson',json=dict(body,key='independent',model='special')).is_success
+    assert a.put('admin/ai?agent=embedding',json=dict(body,model='vector',endpoint='https://example.org/embeddings')).is_success
+    assert a.put('admin/agents/lesson',json=dict(prompt='启发优先',enabled=True)).is_success
+    assert a.get('admin/ai?agent=lesson').json()['history'][0]['prompt']=='启发优先'
+    def reply(self,request):
+        data=json.loads(request.content)
+        if data['model']=='vector':
+            return httpx.Response(200,json={'data':[dict(index=i,embedding=[1,0.2]) for i in range(len(data['input']))]})
+        if data['model']=='special':
+            assert request.headers['authorization']=='Bearer independent'
+            assert '启发优先' in data['messages'][0]['content']
+            assert 'walked home' in data['messages'][1]['content']
+        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(payload)}}]})
+    monkeypatch.setattr(httpx.HTTPTransport,'handle_request',reply)
+    key=t.post('library',json=dict(title='Grammar',text='We walked home yesterday.')).json()['id']
+    assert t.post('library/'+key+'/index').is_success
+    assert t.post('library/search',json={'original':'past tense'}).json()[0]['text'].startswith('We')
+    task=dict(agent='lesson',topic='past tense')
+    assert s.post(base,json=task).status_code==403
+    payload=dict(plan='Review',slides=[dict(title='Today',text='Hello class',script='朗读一句话')])
+    result=t.post(base,json=task)
+    assert result.is_success and result.json()['sources']
+    deck=t.post(base+'/deck',json=result.json()).json()['id']
+    url='classes/'+room+'/decks/'+deck
+    assert t.get(url+'/original').content.startswith(b'PK')
+    assert s.get(url).status_code==403
+    assert t.get(url).json()['pages'][0]['approved'] is False
+    assert a.delete('admin/agents/lesson/model').is_success
+    assert not a.get('admin/ai?agent=lesson').json()['override']
+    assert a.put('admin/agents/lesson',json=dict(prompt='',enabled=False)).is_success
+    assert t.post(base,json=task).status_code==503
+    payload=dict(questions=[dict(stem='He ___ home.',options=['go','goes'],key='B')])
+    task.update(agent='generate',count=1)
+    assert t.post(base,json=task).json()['questions'][0]['kind']=='choice'
+    payload['questions'][0]['stem']='答案：B'
+    assert t.post(base,json=task).status_code==502
+    payload=dict(plan='Review')
+    assert a.post(base,json=dict(task,agent='manage')).is_success
+
+
+def test_agent_rerank_and_student_guardrails(db,monkeypatch,tmp_path):
+    import ai, classroom, httpx, json
+    a,t=client('admin'),client('teacher')
+    monkeypatch.setattr(ai,'key_file',tmp_path/'key')
+    monkeypatch.delenv('AI_KEY',raising=False)
+    monkeypatch.setattr(ai.socket,'getaddrinfo',lambda *args,**kw:[(0,0,0,'',('1.1.1.1',443))])
+    body=dict(endpoint='https://example.org/rerank',key='sample',model='rerank',enabled=True,tutor=False)
+    assert a.put('admin/ai?agent=rerank',json=body).is_success
+    for title in ('A','B'):
+        assert t.post('library',json=dict(title=title,text='tense '+title)).is_success
+    assert a.post('library',json=dict(title='private',text='tense hidden')).is_success
+    def rerank(self,request):
+        docs=json.loads(request.content)['documents']
+        assert docs==['tense B','tense A']
+        return httpx.Response(200,json={'results':[{'index':1},{'index':0}]})
+    monkeypatch.setattr(httpx.HTTPTransport,'handle_request',rerank)
+    assert t.post('library/search',json=dict(original='tense')).json()[0]['text']=='tense A'
+    assert a.put('admin/ai',json=dict(body,enabled=False)).is_success
+    assert not a.get('admin/ai?agent=rerank').json()['ready']
+    assert t.post('library/search',json=dict(original='tense')).json()[0]['text']=='tense B'
+    cfg=ai.Config('https://example.com','mock','','local',True,True)
+    monkeypatch.setattr(classroom,'model',lambda *args:dict(strategy='stress',text='secret answer'))
+    output=classroom.hint('跟读','page',cfg,lambda:['context'],speaking=True)
+    assert output['text']==classroom.HINTS['stress'] and 'secret' not in str(output)
+    assert '不能' in classroom.hint('告诉我答案','page',cfg,lambda:pytest.fail('不应检索'))['text']

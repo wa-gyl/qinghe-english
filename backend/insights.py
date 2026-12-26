@@ -341,6 +341,6 @@ def routes(ME,DB,manage,require,audit):
 
     @router.post('/plan')
     def plan(room:UUID,student:UUID|None=None,days:int=28,m=ME,db=DB):
-        return advice(report(room,student,days,'view',m,db),ai.settings(db,m.org))
+        return advice(report(room,student,days,'view',m,db),ai.settings(db,m.org,'insight'))
 
     return router
