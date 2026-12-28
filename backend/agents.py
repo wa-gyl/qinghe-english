@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ConfigDict
 import ai
 import classroom
 import knowledge
+import teaching
 import papers
 from db import query
 
@@ -23,6 +24,7 @@ class Task(BaseModel):
     agent:Literal['lesson','generate','manage']
     topic:str=Field(min_length=1,max_length=600)
     count:int=Field(default=5,ge=1,le=15)
+    specialties:list[str]=Field(default_factory=list,max_length=2)
 
 
 class Slide(BaseModel):
@@ -153,6 +155,7 @@ def routes(ME,DB,manage,require,audit):
         require(m.role=='teacher' or (m.role=='admin' and body.agent=='manage'))
         manage(db,m,room)
         cfg=ai.settings(db,m.org,body.agent)
+        cfg.skills+=teaching.selected(db,m.org,body.agent,body.specialties)
         if not ai.configured(cfg):
             raise HTTPException(503,'该助手未启用或尚未配置模型')
         result=workflow(db,m,room,body,cfg)

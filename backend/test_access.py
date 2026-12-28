@@ -775,7 +775,7 @@ def test_skill_library(db,monkeypatch):
         assert c.get(path).status_code==403 and c.post(path,json=body).status_code==403
         assert c.put(path+'/basic/lesson_flow?enabled=false').status_code==403
     catalog=a.get(path).json()
-    assert len(catalog['agents'])==8 and len(catalog['items'])==16
+    assert len(catalog['agents'])==8 and len(catalog['items'])==25
     org=query(db,'SELECT org FROM members WHERE id=:id',id=a.get('me').json()['id']).one().org
     for agent,(_,prompt) in teaching.agents.items():
         config=ai.settings(db,org,agent)
@@ -785,7 +785,7 @@ def test_skill_library(db,monkeypatch):
     assert a.post(path,json=dict(body,command='forbidden')).status_code==422
     key=a.post(path,json=body).json()['id']
     url=path+'/'+key
-    assert len(other.get(path).json()['items'])==16
+    assert len(other.get(path).json()['items'])==25
     assert other.put(url,json=body).status_code==other.delete(url).status_code==404
     switch=path+'/basic/lesson_flow?enabled='
     assert a.put(switch+'false').is_success
@@ -813,4 +813,37 @@ def test_skill_library(db,monkeypatch):
     assert answer['text']==classroom.HINTS['reading']
     assert a.put(url,json=dict(body,enabled=False)).is_success
     assert len(ai.settings(db,org,'generate').skills)==2
-    assert a.delete(url).is_success and len(a.get(path).json()['items'])==16
+    assert a.delete(url).is_success and len(a.get(path).json()['items'])==25
+
+
+def test_optional_courses(db,monkeypatch):
+    import agents, ai
+    a,t,s,other=[client(x) for x in ('admin','teacher','student','other_teacher')]
+    path='admin/skills/special/'
+    room=t.get('me').json()['rooms'][0]['id']
+    url='classes/'+room+'/agents'
+    assert t.get('me').json()['specialties']==[]
+    assert t.put(path+'ket?enabled=true').status_code==403
+    for code in ['ket','pet','reading']:
+        assert a.put(path+code+'?enabled=true').is_success
+    assert len(t.get('me').json()['specialties'])==3
+    assert not s.get('me').json()['specialties'] and not other.get('me').json()['specialties']
+    monkeypatch.setattr(ai,'configured',lambda cfg:True)
+    monkeypatch.setattr(agents,'workflow',lambda db,m,r,task,cfg:dict(skills=cfg.skills))
+    task=dict(agent='lesson',topic='school')
+    def call(*keys):
+        return t.post(url,json=dict(task,specialties=keys))
+    for agent in ('lesson','generate'):
+        task['agent']=agent
+        assert len(call().json()['skills'])==2
+        selected=call('ket','reading').json()['skills']
+        assert len(selected)==4 and 'A2 Key' in selected[-2] and '阅读理解' in selected[-1]
+        assert 'PET' not in str(selected)
+        assert call('ket','pet').status_code==422
+        assert call('reading','reading').status_code==422
+        assert call('grammar').status_code==422
+        assert len(call().json()['skills'])==2
+    assert a.put(path+'ket?enabled=false').is_success
+    assert call('ket').status_code==422
+    task['agent']='manage'
+    assert call('pet').status_code==422

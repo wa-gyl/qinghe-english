@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import CourseSkills,{type Option} from './CourseSkills.vue'
 import {h,nextTick,computed,ref,watch,onBeforeUnmount} from 'vue'
 import {FileText,Plus,ChevronRight} from 'lucide-vue-next'
-const props=defineProps<{room:string,name:string,teacher:boolean,epoch:number,api:(path:string,body?:object,method?:string)=>Promise<any>}>()
+const specialties=ref<string[]>([])
+const props=defineProps<{options:Option[],room:string,name:string,teacher:boolean,epoch:number,api:(path:string,body?:object,method?:string)=>Promise<any>}>()
 const base='classes/'+props.room+'/papers'
 const categories=['课堂测试','课后作业','预习作业','单元测试','期中测试','期末测试']
 type Q={kind?:string,stem:string,options:string[],key:string,points:number}
@@ -125,10 +127,12 @@ async function task(fn:()=>Promise<void>){
  }finally{busy.value=false}
 }
 function start(){
+ specialties.value=[];topic.value=''
  resetChecks()
  id.value=crypto.randomUUID();form.value=empty();preview.value=false;error.value=info.value=''
 }
 function open(p:Item){
+ specialties.value=[];topic.value=''
  resetChecks()
  task(async()=>{
   const v=await props.api(base+'/'+p.id)
@@ -162,9 +166,10 @@ function importPaper(e:Event){
 const topic=ref(''),count=ref(5)
 async function generate(){
  if(!confirm('将发送主题、匹配的资料、教学进度与匿名统计。请确认已获授权。生成结果会替换当前题目，是否继续？'))return
- const r=await props.api('classes/'+props.room+'/agents',{agent:'generate',topic:topic.value,count:count.value})
+ const r=await props.api('classes/'+props.room+'/agents',{agent:'generate',topic:topic.value,count:count.value,specialties:specialties.value})
  resetChecks()
  form.value.questions=r.questions;dirty.value=true
+ specialties.value=[]
  info.value='已生成待审核题目。'+(r.sources.length?'检索来源 · '+r.sources.join(' / '):'未匹配教材，请核实范围。')
 }
 async function ai(){
@@ -246,6 +251,7 @@ defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，
 </div>
 <div class="editor">
 <aside><h4>AI 出题</h4>
+<CourseSkills :options="options" v-model="specialties"/>
 <textarea v-model.trim="topic" maxlength="600" placeholder="出题范围、题型和难度，例如一般过去时单选题"/>
 <label>题数（1～15）<input v-model.number="count" type="number" min="1" max="15"></label>
 <button :disabled="!topic||!Number.isInteger(count)||count<1||count>15" @click="task(generate)">生成题目草稿</button>

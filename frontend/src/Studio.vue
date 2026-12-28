@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import CourseSkills,{type Option} from './CourseSkills.vue'
 import {ref,watch,computed} from 'vue'
 import {Library,NotebookPen} from 'lucide-vue-next'
-const props=defineProps<{room:string,admin:boolean,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
+const specialties=ref<string[]>([])
+const props=defineProps<{options:Option[],room:string,admin:boolean,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
 type Grant={shared:boolean,student_safe:boolean,readers:string[]}
 type Resource=Grant&{id:string,title:string,mine:boolean,chunks:number,vectors:number}
 type Catalog={resources:Resource[],teachers:{id:string,name:string}[],lessons:{id:string,book:string,unit:string,title:string}[],embedding:boolean,pgvector:boolean,rerank:boolean}
@@ -60,8 +62,8 @@ function index(r:Resource){
 function generate(){
  if(!confirm('将向已配置的模型发送要求、匹配的资料片段、班级进度及匿名汇总数据。确认已获得授权？'))return
  run(async()=>{
-  plan.value=await props.api(base.value,{agent:agent.value,topic:topic.value})
-  saved.value=false
+  plan.value=await props.api(base.value,{agent:agent.value,topic:topic.value,specialties:specialties.value})
+  specialties.value=[];saved.value=false
  },'仅为草稿，请核实内容和引用。')
 }
 </script>
@@ -71,7 +73,8 @@ function generate(){
  <details v-if="room">
   <summary><NotebookPen/> {{admin?'班级教学分析':'AI 备课与教学分析'}}</summary>
   <fieldset :disabled="busy">
-   <select v-if="!admin" aria-label="任务类型" v-model="agent" @change="plan=undefined"><option value="lesson">教案与 PPT</option><option value="manage">班级教学分析</option></select>
+   <select v-if="!admin" aria-label="任务类型" v-model="agent" @change="plan=undefined;specialties=[]"><option value="lesson">教案与 PPT</option><option value="manage">班级教学分析</option></select>
+   <CourseSkills v-if="agent==='lesson'" :options="options" v-model="specialties"/>
    <textarea v-model.trim="topic" maxlength="600" rows="3" placeholder="输入教学目标，例如用一般过去时设计一节 45 分钟的课，包含小组活动"/>
    <button class="primary" @click="generate" :disabled="!topic">生成草稿</button>
    <article v-if="plan">

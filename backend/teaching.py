@@ -56,6 +56,36 @@ basics={
 }
 
 
+# Teachers choose at most one course and one focus for each draft.
+specialties={
+    'cambridge':('课程','剑桥少儿英语','依据教师指定的 Starters、Movers 或 Flyers 级别，围绕家庭、校园或社区创设小任务。由听指令与识别物品过渡到描述、比较和简短叙事。缺少图片时用文字描述替代，不能要求学生观察未提供的图。只编写原创练习，不冒充官方题目。'),
+    'ket':('课程','A2 Key（KET）','按 A2 日常沟通能力设计原创练习。选用通知、短信、日程等短文本，让学生提取时间地点和交际意图，用简单句回应具体信息点。写作任务交代对象、目的和需要回应的要点。避免超纲生词和未经核实的官方分值。'),
+    'pet':('课程','B1 Preliminary（PET）','按 B1 能力组织原创任务。以校园活动、旅行计划等情境训练同义转述、观点辨析和细节推断。鼓励比较方案并陈述理由。设计干扰项时使用文中提到但不符合问题限定的细节，逐项核实证据。不声称是官方试卷。'),
+    'nce':('课程','新概念英语','依据教师给出的册次、课次和已授权材料，提炼一个目标句型。先在语境中理解，再进行替换、问答、复述和独立造句。没有课文时仅围绕指定知识点编写原创情境，不凭记忆补写教材、课号或原题。'),
+    'phonics':('专项','自然拼读','每次聚焦一个字母或字母组合与音素的对应。先辨音，再分音和合音，随后用含相同拼读规律的新词检验迁移。区分字母名与发音，避免混入尚未学习的不规则词；没有音频时仅设计教师可示范的活动。'),
+    'grammar':('专项','语法专项','先用一对语境清晰的句子对比目标结构的形式和含义，再安排辨认、改错和情境运用。控制其他变量，核对主谓一致、时间线索和语义，避免多个时态均合理的封闭题。'),
+    'reading':('专项','阅读理解','先明确阅读目的，再按主旨、定位细节、联系上下文推断组织任务。每道题都应有可定位的证据；区分作者观点与事实。生成作业时保证学生可见题面包含必要阅读材料，不能把依据仅放在教师讲稿。'),
+    'listening':('专项','听力训练','安排首听抓主旨、复听记关键信息、再听核对的步骤。备课时将原创短对话或朗读材料放入教师讲稿，学生页只展示任务。出题时仅依据教师明确提供的可播放或可朗读材料，不宣称已生成音频；材料不足时改用听前词汇准备题并明确标注。'),
+    'review':('专项','错题复习','以已提供的错因或样本充分的薄弱知识点为依据，选择一个共性问题。先设计同一考点的变式练习，再改变情境检验迁移，最后安排间隔复习。没有错题证据时设计诊断练习，不编造错误记录，不暴露姓名或原题答案。')
+}
+
+
+def available(db,org):
+    keys={r.skill for r in query(db,'SELECT skill FROM enabled_specialties WHERE org=:o',o=org)}
+    return [dict(id=k,group=g,name=n) for k,(g,n,_) in specialties.items() if k in keys]
+
+
+def selected(db,org,agent,keys):
+    if not keys:
+        return ()
+    enabled={s['id'] for s in available(db,org)}
+    if agent not in ('lesson','generate') or not set(keys)<=enabled:
+        raise HTTPException(422,'所选技能不可用，请刷新后重新选择')
+    if len({specialties[k][0] for k in keys})!=len(keys):
+        raise HTTPException(422,'本次只能选择一门课程和一个专项')
+    return tuple(f'{specialties[k][1]}：{specialties[k][2]}' for k in keys)
+
+
 def catalog(db,org):
     off={r.skill for r in query(db,'SELECT skill FROM disabled_skills WHERE org=:o',o=org)}
     items=[dict(id=k,name=n,instructions=t,agents=[a],enabled=k not in off,builtin=True)
@@ -84,7 +114,23 @@ def routes(ME,DB,admin,audit):
     @router.get('')
     def listing(m=ME,db=DB):
         admin(m)
-        return dict(agents={k:v[0] for k,v in agents.items()},items=catalog(db,m.org))
+        items=catalog(db,m.org)
+        enabled={s['id'] for s in available(db,m.org)}
+        items.extend(dict(id=k,name=n,instructions=t,agents=['lesson','generate'],group=g,
+                          enabled=k in enabled,builtin=True) for k,(g,n,t) in specialties.items())
+        return dict(agents={k:v[0] for k,v in agents.items()},items=items)
+
+    @router.put('/special/{code}')
+    def offer(code:str,enabled:bool,m=ME,db=DB):
+        admin(m)
+        if code not in specialties:
+            raise HTTPException(404,'课程或专项不存在')
+        if enabled:
+            query(db,'INSERT INTO enabled_specialties VALUES(:o,:k) ON CONFLICT DO NOTHING',o=m.org,k=code)
+        else:
+            query(db,'DELETE FROM enabled_specialties WHERE org=:o AND skill=:k',o=m.org,k=code)
+        audit(db,m,'开放教师选用' if enabled else '停用教师选项',code)
+        return {'ok':True}
 
     @router.put('/basic/{code}')
     def toggle(code:str,enabled:bool,m=ME,db=DB):
@@ -104,8 +150,8 @@ def routes(ME,DB,admin,audit):
         admin(m)
         if set(body.agents)-agents.keys() or len(set(body.agents))!=len(body.agents):
             raise HTTPException(422,'请勾选有效的教学助手')
-        if any(n==body.name for _,n,_ in basics.values()):
-            raise HTTPException(422,'请使用与基础技能不同的名称')
+        if any(n==body.name for _,n,_ in (*basics.values(),*specialties.values())):
+            raise HTTPException(422,'请使用与预置技能不同的名称')
         args=dict(o=m.org,n=body.name,t=body.instructions,a=body.agents,e=body.enabled)
         if key:
             row=query(db,'''UPDATE teaching_skills SET name=:n,instructions=:t,agents=:a,enabled=:e

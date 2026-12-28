@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {Option} from './CourseSkills.vue'
 import Studio from './Studio.vue'
 import Dashboard from "./Dashboard.vue"
 import AiStatus from "./AiStatus.vue"
@@ -11,7 +12,7 @@ import Office from './Office.vue'
 import {ref,computed} from 'vue'
 import {BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Eye,EyeOff} from 'lucide-vue-next'
 type Person={id:string,name:string,role:string,login?:string,member?:string,permissions?:string[]}
-type Me=Person & {institution:string,people:Person[],rooms:Person[]}
+type Me=Person & {specialties:Option[],institution:string,people:Person[],rooms:Person[]}
 const roles:Record<string,string>={admin:'管理员',teacher:'教师',student:'学生',parent:'家长'}
 const me=ref<Me>(),room=ref(''),teacher=ref(''),members=ref<Person[]>([])
 const login=ref(''),password=ref(''),newPass=ref(''),change=ref(false),show=ref(false),busy=ref(false),msg=ref('')
@@ -99,9 +100,9 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <AiStatus v-if="admin" :api="api"/>
 <Classroom ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
-<Studio v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
+<Studio :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
 <Messages ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
-<Papers ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
+<Papers :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <Grading ref="grading" :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
 <Insights ref="report" v-if="room && me.role!=='admin' && (me.role!=='parent'||members.length>0)" :key="me.id+room" :room="room" :role="me.role" :uid="me.id" :members="members" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
 <p v-if="!room">暂无可查看的班级。</p>

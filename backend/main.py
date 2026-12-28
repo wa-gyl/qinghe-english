@@ -122,7 +122,8 @@ def me(m=ME,db=DB):
     if m.role=='parent':
         people=query(db,'''SELECT m.id,u.name,m.role FROM guardians g JOIN members m ON m.id=g.child
           JOIN users u ON m.account=u.id WHERE g.parent=:p AND m.active''',p=m.id).all()
-    return dict(m,people=people,rooms=rooms(m,db))
+    return dict(m,people=people,rooms=rooms(m,db),
+                specialties=teaching.available(db,m.org) if m.role=='teacher' else [])
 
 def rooms(m,db):
     return query(db,'''SELECT c.id,c.name,CASE WHEN a.role='teacher' THEN :rights ELSE a.permissions END permissions FROM classes c
