@@ -1,3 +1,4 @@
+import tasklog
 import io
 import json
 from collections import defaultdict
@@ -89,11 +90,13 @@ def advice(report,config=None):
     evidence=[dict(skill=s['skill'],rate=s['rate'],samples=s['n']) for s in report['skills']
               if s['n']>=5 and s['rate']<85]
     if not evidence:
+        tasklog.fallback('无符合条件的训练项')
         return dict(source='统计建议',text=report['tip'])
     focus=min(evidence,key=lambda item:(item['rate'],-item['samples']))
     k=focus['skill']
     fallback=f"{k}得分率 {focus['rate']}%，共 {focus['samples']} 次。接下来 3 天，{PRACTICE[SKILLS.index(k)]}。第 3 天重做一道相关错题，检查是否掌握。"
     if not ai.configured(config):
+        tasklog.fallback('模型未启用')
         return dict(source='统计建议',text=report['tip']+' '+fallback)
     try:
         choice=ai.chat('根据样本量和得分率选择一项优先训练的英语能力。仅返回 JSON，skill 为输入中一项能力，days 为 3 至 7 的整数。',
@@ -105,6 +108,7 @@ def advice(report,config=None):
         k=chosen['skill']
         return dict(source='AI 选定练习计划',text=f"{k}得分率 {chosen['rate']}%，样本 {chosen['samples']} 次。建议连续 {days} 天练习：{PRACTICE[SKILLS.index(k)]}。")
     except (KeyError,TypeError,ValueError,StopIteration):
+        tasklog.fallback('未获得有效练习计划')
         return dict(source='模型不可用 · 统计建议',text=fallback)
 
 
@@ -341,6 +345,8 @@ def routes(ME,DB,manage,require,audit):
 
     @router.post('/plan')
     def plan(room:UUID,student:UUID|None=None,days:int=28,m=ME,db=DB):
-        return advice(report(room,student,days,'view',m,db),ai.settings(db,m.org,'insight'))
+        data=report(room,student,days,'view',m,db)
+        with tasklog.track(m,'insight',room):
+            return advice(data,ai.settings(db,m.org,'insight'))
 
     return router

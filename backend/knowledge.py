@@ -1,3 +1,4 @@
+import tasklog
 import io
 import json
 import math
@@ -68,6 +69,7 @@ def tokens(s):
 
 
 def search(db,m,text,room=None,limit=5):
+    tasklog.step('检索授权教材')
     # Only explicitly approved, already taught passages can enter the student workflow.
     scope="""r.student_safe AND EXISTS(SELECT 1 FROM progress g JOIN access a ON a.room=g.room
            WHERE g.lesson=r.lesson AND g.room=:room AND a.member=:m AND g.taught<=current_date)""" if m.role=='student' else """
@@ -78,6 +80,7 @@ def search(db,m,text,room=None,limit=5):
     rows=query(db,"""SELECT r.title,p.resource,p.position,p.body,l.unit,l.title lesson,b.title book,
               EXISTS(SELECT 1 FROM progress g WHERE g.lesson=r.lesson AND g.room=:room) taught"""+sql,**args).all()
     if not rows:
+        tasklog.step('返回检索结果','无可用片段')
         return []
     terms=tokens(text)
     scores={}
@@ -92,6 +95,7 @@ def search(db,m,text,room=None,limit=5):
         try:
             vec=ai.embed(cfg,[text[:1500]])[0]
         except ValueError:
+            tasklog.step('改用关键词检索','向量服务不可用','fallback')
             vec=[]
         if vec:
             args.update(e=encoder(cfg),n=len(vec))
@@ -117,7 +121,8 @@ def search(db,m,text,room=None,limit=5):
                 order=ai.rerank(ranker,text,[r.body for r in hits[:20]],limit)
                 hits=[hits[i] for i in order]
             except ValueError:
-                pass  # Keep the locally ranked candidates.
+                tasklog.step('保留本地排序','重排序不可用','fallback')
+    tasklog.step('返回检索结果',f'命中 {min(limit,len(hits))} 个片段')
     return [dict(source=' · '.join(filter(None,[r.book,r.unit,r.lesson,r.title,f'片段 {r.position}'])),
                  text=r.body) for r in hits[:limit]]
 
@@ -195,23 +200,25 @@ def routes(ME,DB,require,audit):
     def index(key:UUID,m=ME,db=DB):
         require(query(db,'SELECT 1 FROM resources WHERE id=:k AND org=:o AND owner=:m FOR UPDATE',
                       k=key,o=m.org,m=m.id).first())
-        c=ai.settings(db,m.org,'embedding')
-        items=query(db,'SELECT position,body FROM passages WHERE resource=:k ORDER BY position',k=key).all()
-        for i in range(0,len(items),8):
-            batch=items[i:i+8]
-            try:
-                vectors=ai.embed(c,[x.body for x in batch])
-            except ValueError as e:
-                raise HTTPException(502,str(e))
-            for x,v in zip(batch,vectors):
-                query(db,'UPDATE passages SET embedding=:v,encoder=:e WHERE resource=:k AND position=:i',
-                      k=key,i=x.position,v=v,e=encoder(c))
-        audit(db,m,'生成教材向量',key)
-        return {'ok':True}
+        with tasklog.track(m,'embedding'):
+            c=ai.settings(db,m.org,'embedding')
+            items=query(db,'SELECT position,body FROM passages WHERE resource=:k ORDER BY position',k=key).all()
+            for i in range(0,len(items),8):
+                batch=items[i:i+8]
+                try:
+                    vectors=ai.embed(c,[x.body for x in batch])
+                except ValueError as e:
+                    raise HTTPException(502,str(e))
+                for x,v in zip(batch,vectors):
+                    query(db,'UPDATE passages SET embedding=:v,encoder=:e WHERE resource=:k AND position=:i',
+                          k=key,i=x.position,v=v,e=encoder(c))
+            audit(db,m,'生成教材向量',key)
+            return {'ok':True}
 
     @router.post('/search')
     def lookup(body:papers.Source,m=ME,db=DB):
         require(m.role in ('teacher','admin'))
-        return search(db,m,body.original[:1500])
+        with tasklog.track(m,'search'):
+            return search(db,m,body.original[:1500])
 
     return router

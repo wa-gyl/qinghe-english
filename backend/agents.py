@@ -1,3 +1,4 @@
+import tasklog
 import io
 import json
 from typing import Literal, TypedDict
@@ -71,9 +72,11 @@ def evidence(db,m,room,task):
 
 def workflow(db,m,room,task,cfg):
     def retrieve(state):
+        tasklog.step('汇总班级进度与学情')
         return {'context':evidence(db,m,room,task)}
 
     def compose(state):
+        tasklog.step('组装教学要求',f'启用 {len(cfg.skills)} 项技能')
         schema={'manage':Report,'lesson':Plan,'generate':papers.Sheet}[task.agent]
         action={'manage':'给教师提供进度分析及下节课建议。不要捏造数据。',
                 'lesson':'编写课堂教学计划与英语课件，每页配简短中文讲稿。不得出现试题答案或解析。',
@@ -154,14 +157,16 @@ def routes(ME,DB,manage,require,audit):
     def run(room:UUID,body:Task,m=ME,db=DB):
         require(m.role=='teacher' or (m.role=='admin' and body.agent=='manage'))
         manage(db,m,room)
-        cfg=ai.settings(db,m.org,body.agent)
-        cfg.skills+=teaching.selected(db,m.org,body.agent,body.specialties)
-        if not ai.configured(cfg):
-            raise HTTPException(503,'该助手未启用或尚未配置模型')
-        result=workflow(db,m,room,body,cfg)
-        manage(db,m,room)
-        audit(db,m,'生成草稿 · '+ai.agents[body.agent][0],room)
-        return result
+        with tasklog.track(m,body.agent,room):
+            cfg=ai.settings(db,m.org,body.agent)
+            cfg.skills+=teaching.selected(db,m.org,body.agent,body.specialties)
+            if not ai.configured(cfg):
+                raise HTTPException(503,'该助手未启用或尚未配置模型')
+            result=workflow(db,m,room,body,cfg)
+            tasklog.step('复核权限与记录操作')
+            manage(db,m,room)
+            audit(db,m,'生成草稿 · '+ai.agents[body.agent][0],room)
+            return result
 
     @router.post('/deck')
     def save(room:UUID,body:Plan,m=ME,db=DB):

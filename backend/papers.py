@@ -1,3 +1,4 @@
+import tasklog
 import io
 import json
 import re
@@ -187,7 +188,8 @@ def routes(ME,DB,manage,require):
     def ai_papers(room:UUID,source:Source,m=ME,db=DB):
         require(m.role=='teacher')
         access(m,db,room)
-        return recognize(source.original,ai.settings(db,m.org,'parse'))
+        with tasklog.track(m,'parse',room):
+            return recognize(source.original,ai.settings(db,m.org,'parse'))
 
     @router.get('')
     def listing(room:UUID,m=ME,db=DB):

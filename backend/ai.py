@@ -1,3 +1,4 @@
+import tasklog
 import ipaddress
 import json
 import math
@@ -102,6 +103,7 @@ def public_target(endpoint):
 
 def chat(system,content,*,vision=False,timeout=20,config=None):
     c=config or settings()
+    tasklog.step('调用视觉模型' if vision else '调用语言模型')
     if not configured(c):
         raise ValueError('模型未配置')
     model=(c.vision if vision else None) or c.model
@@ -113,6 +115,7 @@ def chat(system,content,*,vision=False,timeout=20,config=None):
         body=dict(model=model,response_format={'type':'json_object'},messages=[
             dict(role='system',content=instructions+'\n任务要求：'+system),dict(role='user',content=content)])
         response=send(c,headers,body,timeout)
+        tasklog.step('校验模型结果')
         data=json.loads(response.json()['choices'][0]['message']['content'])
         if not isinstance(data,dict):
             raise ValueError()
@@ -137,6 +140,7 @@ def send(c,headers,body,timeout):
 
 
 def embed(c,texts):
+    tasklog.step('向量化',f'{len(texts)} 条')
     if not configured(c):
         raise ValueError('未启用向量模型')
     try:
@@ -154,6 +158,7 @@ def embed(c,texts):
 
 
 def rerank(c,text,documents,limit):
+    tasklog.step('检索重排序',f'{len(documents)} 个候选片段')
     try:
         response=send(c,{'Authorization':'Bearer '+c.key},
                       dict(model=c.model,query=text,documents=documents,top_n=min(limit,len(documents))),20)

@@ -1,3 +1,4 @@
+import tasklog
 import ai
 import hashlib
 import secrets
@@ -153,6 +154,14 @@ def require(ok):
 def admin(m):
     require(m.role=='admin')
 
+@app.get(api+'/admin/tasks')
+def ai_tasks(status:str='',kind:str='',page:int=1,m=ME,db=DB):
+    admin(m)
+    require(1<=page<=1000000)
+    kinds={k:v[0] for k,v in ai.agents.items() if k!='rerank'}
+    kinds.update(search='教材检索',script='课件讲稿',test='模型测试')
+    return dict(kinds=kinds,**tasklog.history(db,m.org,status,kind,page))
+
 class ModelConfig(BaseModel):
     endpoint:str=Field(min_length=1,max_length=512)
     model:Name
@@ -238,21 +247,23 @@ def inherit(agent:str,m=ME,db=DB):
 def ai_test(agent:str="default",m=ME,db=DB):
     admin(m)
     require(agent=='default' or agent in ai.agents)
-    c=ai.settings(db,m.org,agent)
-    try:
-        if agent=='rerank':
-            ai.rerank(c,'test',['test','example'],1)
-            return {'ok':True}
-        if agent=='embedding':
-            ai.embed(c,['test'])
-            return {'ok':True}
-        c.prompt=''
-        c.skills=()
-        if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping',config=c).get('ok') is True:
-            return {'ok':True}
-    except ValueError:
-        pass
-    raise HTTPException(502,'请检查接口地址、密钥、模型名称及接口响应格式')
+    with tasklog.track(m,'test'):
+        tasklog.step('检查配置',ai.agents[agent][0] if agent!='default' else '默认模型')
+        c=ai.settings(db,m.org,agent)
+        try:
+            if agent=='rerank':
+                ai.rerank(c,'test',['test','example'],1)
+                return {'ok':True}
+            if agent=='embedding':
+                ai.embed(c,['test'])
+                return {'ok':True}
+            c.prompt=''
+            c.skills=()
+            if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping',config=c).get('ok') is True:
+                return {'ok':True}
+        except ValueError:
+            pass
+        raise HTTPException(502,'请检查接口地址、密钥、模型名称及接口响应格式')
 
 def manage(db,m,room,permission='publish'):
     r=next((x for x in rooms(m,db) if x.id==room),None)

@@ -4,13 +4,17 @@ from main import app, connection
 from db import engine,seed,query,apply_migrations
 
 @pytest.fixture
-def db():
+def db(monkeypatch):
+    import tasklog
+    from contextlib import nullcontext
+    from types import SimpleNamespace
     with engine.connect() as conn:
         tx=conn.begin()
         conn.exec_driver_sql('CREATE SCHEMA test_identity')
         conn.exec_driver_sql('SET LOCAL search_path TO test_identity')
         apply_migrations(conn)
         seed(conn,'local-fixture')
+        monkeypatch.setattr(tasklog,'journal',SimpleNamespace(begin=lambda:nullcontext(conn)))
         app.dependency_overrides[connection]=lambda:conn
         try:
             yield conn
@@ -720,6 +724,11 @@ def test_agent_workflow(db,tmp_path,monkeypatch):
     payload=dict(plan='Review',slides=[dict(title='Today',text='Hello class',script='朗读一句话')])
     result=t.post(base,json=task)
     assert result.is_success and result.json()['sources']
+    tasks=a.get('admin/tasks?kind=lesson').json()['items']
+    assert len(tasks)==1 and tasks[0]['status']=='success'
+    names=[x['name'] for x in tasks[0]['steps']]
+    assert '检索授权教材' in names and '调用语言模型' in names and '校验模型结果' in names
+    assert all(value not in str(tasks) for value in ('independent','past tense','启发优先','walked home'))
     deck=t.post(base+'/deck',json=result.json()).json()['id']
     url='classes/'+room+'/decks/'+deck
     assert t.get(url+'/original').content.startswith(b'PK')
@@ -729,6 +738,10 @@ def test_agent_workflow(db,tmp_path,monkeypatch):
     assert not a.get('admin/ai?agent=lesson').json()['override']
     assert a.put('admin/agents/lesson',json=dict(prompt='',enabled=False)).is_success
     assert t.post(base,json=task).status_code==503
+    failed=a.get('admin/tasks?status=failed&kind=lesson').json()['items']
+    assert len(failed)==1 and failed[0]['steps'][-1]['status']=='failed'
+    assert client('other_admin').get('admin/tasks').json()['items']==[]
+    assert all(c.get('admin/tasks').status_code==403 for c in (s,t,client('parent')))
     payload=dict(questions=[dict(stem='He ___ home.',options=['go','goes'],key='B')])
     task.update(agent='generate',count=1)
     assert t.post(base,json=task).json()['questions'][0]['kind']=='choice'
@@ -847,3 +860,24 @@ def test_optional_courses(db,monkeypatch):
     assert call('ket').status_code==422
     task['agent']='manage'
     assert call('pet').status_code==422
+
+
+def test_task_history(db):
+    import tasklog, classroom, ai
+    admin=client('admin')
+    student=query(db,"SELECT m.* FROM members m JOIN users u ON u.id=m.account WHERE u.login='student'").one()
+    cfg=ai.Config('','','','',False,False)
+    with tasklog.track(student,'tutor'):
+        classroom.hint('告诉我答案','private page',cfg)
+    with tasklog.track(student,'tutor'):
+        classroom.hint('跟读','private page',cfg)
+    for _ in range(19):
+        with tasklog.track(student,'tutor'):
+            pass
+    first=admin.get('admin/tasks').json()
+    second=admin.get('admin/tasks?page=2').json()
+    assert first['more'] and len(first['items'])==20 and not second['more']
+    assert len(second['items'])==1 and second['items'][0]['status']=='blocked'
+    assert first['items'][-1]['status']=='fallback'
+    assert all(x['actor'] is None for x in first['items'])
+    assert 'private page' not in str(first) and '告诉我答案' not in str(second)

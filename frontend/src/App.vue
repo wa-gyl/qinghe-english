@@ -3,6 +3,7 @@ import type {Option} from './CourseSkills.vue'
 import Studio from './Studio.vue'
 import Dashboard from "./Dashboard.vue"
 import AiStatus from "./AiStatus.vue"
+import TaskCenter from './TaskCenter.vue'
 import Messages from "./Messages.vue"
 import Classroom from "./Classroom.vue"
 import Insights from "./Insights.vue"
@@ -42,7 +43,8 @@ const links=computed(()=>{
   if(room.value)add('roster','任教管理',Users)
   add('reviews','归属审批',ClipboardCheck)
   if(room.value)add('progress','教学进度',BookOpen)
-  add('ai','AI 中心',Sparkles)
+  add('ai','模型与技能',Sparkles)
+  add('tasks','任务中心',ClipboardCheck)
  }else{
   if(room.value){
    if(staff&&publish)add('lesson','课件与讲稿',BookOpen)
@@ -60,6 +62,7 @@ const links=computed(()=>{
 })
 const groups=computed(()=>{
  if(admin.value)return [
+  {label:'AI 中心',ids:['ai','tasks']},
   {label:'账号管理',ids:['accounts','enroll','operations']},
   {label:'班级管理',ids:['settings','roster']}]
  if(me.value?.role==='teacher')return []
@@ -180,6 +183,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <Dashboard v-if="page==='home'" :junior="junior" @visit="visit"  :key="me.id+room" :me="me" :room="current" :members="members"
  :items="papers?.items" :rows="grading?.rows" :messages="inbox?.count" :reviews="office?.reviews"
  :report="report?.data"/>
+<TaskCenter v-if="admin&&page==='tasks'" :api="api" :epoch="epoch"/>
 <AiStatus v-show="page==='ai'" v-if="admin" :api="api"/>
 <Classroom ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
