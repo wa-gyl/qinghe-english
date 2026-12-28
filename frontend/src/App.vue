@@ -9,8 +9,8 @@ import Insights from "./Insights.vue"
 import Grading from "./Grading.vue"
 import Papers from "./Papers.vue"
 import Office from './Office.vue'
-import {ref,computed} from 'vue'
-import {BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Eye,EyeOff} from 'lucide-vue-next'
+import {ref,computed,watch,nextTick} from 'vue'
+import {House,Users,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sparkles,Menu,ClipboardCheck,BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Eye,EyeOff} from 'lucide-vue-next'
 type Person={id:string,name:string,role:string,login?:string,member?:string,permissions?:string[]}
 type Me=Person & {specialties:Option[],institution:string,people:Person[],rooms:Person[]}
 const roles:Record<string,string>={admin:'管理员',teacher:'教师',student:'学生',parent:'家长'}
@@ -22,7 +22,56 @@ const inbox=ref<InstanceType<typeof Messages>>()
 const office=ref<InstanceType<typeof Office>>()
 const report=ref<InstanceType<typeof Insights>>()
 const current=computed(()=>me.value?.rooms.find(x=>x.id===room.value))
-const classroom=ref(false)
+const page=ref('home'),junior=ref(false)
+const classroom=computed(()=>page.value==='lesson')
+watch(()=>me.value?.id,id=>junior.value=localStorage.getItem('junior-'+id)==='true')
+function switchAge(){
+ junior.value=!junior.value
+ localStorage.setItem('junior-'+me.value?.id,String(junior.value))
+}
+const links=computed(()=>{
+ const role=me.value?.role,student=role==='student',staff=role==='teacher'
+ const publish=current.value?.permissions?.includes('publish'),grade=current.value?.permissions?.includes('grade')
+ const list=[{id:'home',label:'首页',icon:House}]
+ function add(id:string,label:string,icon:typeof House){list.push({id,label,icon})}
+ if(admin.value){
+  add('reviews','归属审批',ClipboardCheck)
+  add('accounts','账号管理',Users)
+  add('ai','AI 中心',Sparkles)
+  add('enroll','账号建档',NotebookPen)
+  add('operations','账号与学籍',Users)
+  add('settings','班级设置',School)
+ }else if(room.value){
+  if(student||publish)add('papers',student?'作业':'作业管理',NotebookPen)
+  if(staff)add('ai','AI 中心',Sparkles)
+  if(student||publish)add('lesson',student?'AI 课堂':'课件与讲稿',BookOpen)
+  if(!staff||grade)add('grading',staff?'批改作业':'成绩',ClipboardCheck)
+  if(!staff||grade||publish)add('insight','学情报告',ChartNoAxesCombined)
+  if(members.value.length)add('inbox',staff?'问答与审批':student?'问老师':'请假',MessagesSquare)
+ }else if(staff)add('ai','AI 中心',Sparkles)
+ if(room.value)add('roster',admin.value?'任教管理':'班级成员',Users)
+ if(!admin.value)add('office',staff?'教材与教务':student?'我的班级':'绑定与进度',School)
+ else if(room.value)add('progress','教学进度',BookOpen)
+ return list
+})
+function author(mode:'generate'|'import'){
+ visit('papers')
+ if(page.value==='papers')papers.value?.author(mode)
+}
+function visit(id:string,push=true){
+ if(id===page.value)return
+ if(lesson.value?.leave()===false){
+  if(!push)history.pushState({page:page.value},'')
+  return
+ }
+ page.value=id
+ if(push)history.pushState({page:id},'')
+ nextTick(()=>window.scrollTo(0,0))
+}
+window.addEventListener('popstate',e=>{
+ if(me.value&&!change.value)visit(links.value.some(x=>x.id===e.state?.page)?e.state.page:'home',false)
+})
+const studio=ref<InstanceType<typeof Studio>>()
 const lesson=ref<InstanceType<typeof Classroom>>()
 function canLeave(){return papers.value?.canLeave()!==false && lesson.value?.leave()!==false}
 const epoch=ref(0)
@@ -36,7 +85,7 @@ async function api(path:string,body?:object,method=body?'POST':'GET'){
  return v
 }
 function clear(){
- resetting.value=false;classroom.value=false;me.value=undefined;members.value=[];room.value=teacher.value=password.value=newPass.value='';change.value=show.value=false
+ resetting.value=false;page.value='home';me.value=undefined;members.value=[];room.value=teacher.value=password.value=newPass.value='';change.value=show.value=false
 }
 async function run(action:()=>Promise<void>){
  if(busy.value)return
@@ -45,8 +94,13 @@ async function run(action:()=>Promise<void>){
  finally{busy.value=false;password.value=''}
 }
 const assigned=computed(()=>members.value.some(x=>x.member===teacher.value))
+function switchRoom(e:Event){
+ const el=e.target as HTMLSelectElement
+ if(canLeave())run(()=>select(el.value))
+ else el.value=room.value
+}
 async function select(id:string){
- if(room.value!==id)classroom.value=false
+ if(room.value!==id)page.value='home'
  room.value=id;members.value=[]
  if(id) members.value=await api('classes/'+id)
 }
@@ -86,27 +140,37 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <button class="primary" :disabled="busy">{{busy?'请稍候':resetting?'改密并登录':change?'确认修改':'登录'}}<ArrowRight/></button>
 <button type="button" v-if="resetting" @click="clear();msg=''">返回登录</button><p v-else-if="!change">忘记密码？请联系机构管理员。</p></form></main>
 <main v-else class="workspace">
-<div class="room-bar">
-<small>{{me.institution}} · {{roles[me.role]}}端</small>
+<nav class="rail" aria-label="主导航">
+<button v-for="x in links" :key="x.id" :aria-current="page===x.id?'page':undefined" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button>
+<button class="more" :aria-current="page==='more'?'page':undefined" @click="visit('more')"><Menu/>更多</button>
+</nav>
+<div class="toolbar">
+<button v-if="page!=='home'" @click="visit('home')">← 首页</button>
+<b>{{links.find(x=>x.id===page)?.label||'更多'}} · {{roles[me.role]}}端</b>
+<select v-if="room" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
 <button :disabled="busy" @click="canLeave()&&run(refresh)">刷新</button>
 </div>
-<div class="tabs" v-if="me.rooms.length">
-<button v-for="r in me.rooms" :key="r.id" :disabled="busy" :aria-pressed="r.id===room" :class="{active:r.id===room}" @click="r.id!==room&&canLeave()&&run(()=>select(r.id))"><School/>{{r.name}}</button>
-</div>
-<Dashboard v-if="!classroom" :key="me.id+room" :me="me" :room="current" :members="members"
+<div v-if="page==='more'" class="shortcuts"><button v-for="x in links.slice(1)" :key="x.id" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button></div>
+<button v-if="me.role==='student'&&page==='home'" class="age" @click="switchAge">{{junior?'儿童版 · 7–10 岁':'青少年版 · 11–15 岁'}} ⇄</button>
+<Dashboard v-if="page==='home'" :junior="junior" @visit="visit"  :key="me.id+room" :me="me" :room="current" :members="members"
  :items="papers?.items" :rows="grading?.rows" :messages="inbox?.count" :reviews="office?.reviews"
- :report="report?.data" @lesson="classroom=true"/>
-<button v-else @click="lesson?.leave()!==false&&(classroom=false)">← 班级首页</button>
-<AiStatus v-if="admin" :api="api"/>
+ :report="report?.data"/>
+<AiStatus v-show="page==='ai'" v-if="admin" :api="api"/>
 <Classroom ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
-<Studio :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
-<Messages ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
-<Papers :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
-<Grading ref="grading" :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
-<Insights ref="report" v-if="room && me.role!=='admin' && (me.role!=='parent'||members.length>0)" :key="me.id+room" :room="room" :role="me.role" :uid="me.id" :members="members" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
+<div class="shortcuts" v-if="page==='ai'&&!admin&&current?.permissions?.includes('publish')">
+<button @click="studio?.prepare()"><BookOpen/>智能备课</button>
+<button @click="author('generate')"><Sparkles/>智能出题</button>
+<button @click="author('import')"><NotebookPen/>试卷解析</button>
+<button @click="visit('insight')"><ChartNoAxesCombined/>学情分析</button></div>
+<button v-if="me.role==='teacher'&&['papers','insight','grading'].includes(page)" @click="visit('ai')"><Sparkles/>AI 中心</button>
+<Studio ref="studio" v-show="page==='ai'" :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
+<Messages v-show="page==='inbox'" ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
+<Papers v-show="page==='papers'" :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
+<Grading v-show="page==='grading'" ref="grading" :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
+<Insights v-show="page==='insight'" ref="report" v-if="room && me.role!=='admin' && (me.role!=='parent'||members.length>0)" :key="me.id+room" :room="room" :role="me.role" :uid="me.id" :members="members" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
 <p v-if="!room">暂无可查看的班级。</p>
-<div v-else id="roster" class="grid">
+<div v-else v-show="page==='roster'" id="roster"  class="grid">
 <section><h3>{{me.rooms.find(x=>x.id===room)?.name}} · {{admin||me.role==='teacher'?'班级成员':'师生信息'}}</h3>
 <div class="person" v-for="x in members" :key="x.member"><i>{{x.name[0]}}</i>{{x.name}}<small>{{roles[x.role]}}</small></div>
 <p v-if="!members.length">暂无可显示成员</p></section>
@@ -115,7 +179,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <p>任教后自动获得本班教学权限，包括作业、成绩、学情、教材及请假审批。</p>
 <button class="primary" :disabled="busy||!teacher" @click="run(save)">{{assigned?'解除任教':'安排任教'}}</button></section>
 </div>
-<Office ref="office" :key="me.id+room" :epoch="epoch" :me="me" :room="room" :api="api" @reload="run(refresh)"/>
+<Office :page="page" @visit="visit" v-show="['office','settings','reviews','accounts','operations','enroll','progress'].includes(page)" ref="office" :key="me.id+room" :epoch="epoch" :me="me" :room="room" :api="api" @reload="run(refresh)"/>
 </div></main>
 <div class="toast" role="status" v-if="msg" @click="msg=''">{{msg}}　×</div>
 </template>
@@ -123,4 +187,36 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 *{box-sizing:border-box}body{margin:0;font:16px system-ui;color:#132f40;background:#f3f8f7}header,b,header div,button,label div,.tabs,.item,.person{display:flex;align-items:center;gap:10px}header{height:76px;justify-content:space-between;padding:0 6%;background:white}b{font-size:22px}svg{width:19px;color:#00785f}b svg{width:32px;height:32px}main{width:min(92%,1000px);margin:45px auto}.welcome,.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.welcome{background:white;margin:9vh auto;border-radius:26px;overflow:hidden;box-shadow:0 18px 70px #14353410}.art{position:relative;overflow:hidden;background:#ccf2e4;padding:12%;border-radius:0;min-height:520px}.art p{font:italic 22px Georgia;color:#236358}.sun,.hill{position:absolute;border-radius:50%}.sun{width:130px;height:130px;background:#ffc761;bottom:25%;right:19%}.hill{width:155%;height:92%;top:62%;left:-65%;background:#48b995;transform:rotate(17deg)}.front{background:#00785f;left:8%;top:69%;transform:rotate(-18deg)}.book{position:absolute;width:150px;height:150px;bottom:9%;left:20%;color:white;stroke-width:1.4;transform:rotate(-10deg)}form{padding:10%}h2{font-size:30px;margin:12px 0}p,header span{color:#526d72;font-size:14px;line-height:1.7}small{font-weight:700;color:#04755e;letter-spacing:1px}label{display:block;margin-top:22px;font-size:14px}label div,select{border:1px solid #cee0db;border-radius:10px;padding:0 13px;height:50px;margin-top:8px;width:100%}input,button,select{font:inherit;color:inherit;background:white}input{border:none;min-width:0;flex:1;outline:none}label div:focus-within{border-color:teal}button{border:none;border-radius:10px;cursor:pointer;justify-content:center;padding:10px;color:#006953}.primary,.active{background:#00785f;color:white}.primary{width:100%;height:50px;margin-top:26px;font-weight:bold}button svg{color:inherit}button:hover{filter:brightness(.94)}button:disabled{opacity:.6}.tabs{flex-wrap:wrap;margin:22px 0}section{background:white;padding:24px;border-radius:18px}h3{margin-top:0}.person{border-top:1px solid #ecf2ef;padding:16px 0}.person small{margin-left:auto}i{background:#dbf5ed;padding:9px 13px;border-radius:50%;font-style:normal}.item{margin:16px 0}.item input{flex:none;width:18px;height:18px;accent-color:#00785f}.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#183848;color:white;padding:12px 20px;border-radius:12px}p button{display:inline;margin-left:15px}
 @media(max-width:750px){.grid,.welcome{grid-template-columns:1fr}.welcome{margin:24px auto;gap:0}.art{min-height:132px;padding:22px}.art h1{font-size:19px}.art p,.hill,.book{display:none}.sun{width:66px;height:66px;right:6%;bottom:12%}form{padding:24px}header{padding:0 4%}header div{gap:0}b{font-size:18px}header button{font-size:14px;padding:6px}main{margin:22px auto}}
 .workspace{margin:24px auto 60px;overflow-wrap:anywhere}.room-bar{display:flex;align-items:center;justify-content:space-between}.workspace .tabs{margin:10px 0 16px}.workspace :is(section,details,.office,#roster){scroll-margin-top:14px}.workspace .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}.workspace .tabs button{max-width:100%}
+</style>
+<style>
+.rail{position:fixed;inset:76px auto 0 0;background:#10384a;width:204px;padding:24px 12px;overflow:auto;z-index:5}
+.rail button{color:white;width:100%;justify-content:flex-start;padding:14px;background:transparent;margin-bottom:6px}
+.rail button:hover{background:#235065}
+.rail [aria-current],.rail [aria-current]:hover{background:#c9f7e6;color:#064939;font-weight:700}
+.rail .more{display:none}
+.shortcuts button{flex:1}
+body:has(.rail) header{position:sticky;top:0;z-index:6;padding:0 3%;border-bottom:1px solid #deebe7}
+.workspace{width:min(calc(100% - 268px),1190px);margin-left:calc(236px + max(0px,(100% - 1458px)/2))}
+.toolbar,.shortcuts{display:flex;gap:10px;align-items:center;margin-bottom:18px;flex-wrap:wrap}
+.toolbar b{margin-right:auto}
+.toolbar select{width:auto;max-width:42%;min-width:0}
+.shortcuts button{padding:16px;background:white;box-shadow:0 3px 14px #16443b09}
+.age{margin-bottom:10px}
+.junior button{font-size:17px;min-height:54px}
+.workspace .dashboard nav button{min-height:48px}
+.workspace .studio>details[open]{background:white;border-radius:16px;padding:20px}
+@media(max-width:950px){
+.workspace{margin:14px auto calc(100px + env(safe-area-inset-bottom));width:94%}
+.rail{inset:auto 0 0;width:100%;background:white;display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -3px 18px #123c4412}
+.rail button,.rail .more{display:flex;flex-direction:column;align-items:center;gap:4px;padding:7px 0;font-size:13px;color:#356059;margin:0}
+.rail button:hover{background:#eaf7f2}
+.rail button:nth-child(n+5):not(.more){display:none}
+.toolbar{gap:6px;font-size:14px;margin-bottom:10px}
+.toolbar button{padding:9px 6px}
+.toolbar select{padding:8px}
+.shortcuts{display:grid;grid-template-columns:1fr 1fr}
+.shortcuts button{padding:14px 4px;font-size:14px}
+body:has(.rail) header{height:58px}
+.workspace .studio>details[open]{padding:12px}
+}
 </style>

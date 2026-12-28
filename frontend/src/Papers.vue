@@ -131,7 +131,24 @@ function start(){
  resetChecks()
  id.value=crypto.randomUUID();form.value=empty();preview.value=false;error.value=info.value=''
 }
+const position=ref(0),whole=ref(true),sheet=ref(false)
+const phone=window.matchMedia('(max-width: 699px)')
+const narrow=ref(phone.matches)
+function resize(){narrow.value=phone.matches}
+phone.addEventListener('change',resize)
+onBeforeUnmount(()=>phone.removeEventListener('change',resize))
+const single=computed(()=>!props.teacher&&(narrow.value||!whole.value))
+function answered(i:number){
+ return form.value.questions[i].kind==='photo'?photos.value.some(x=>x.question===i):!!answers.value[i]?.trim()
+}
+const completed=computed(()=>form.value.questions.filter((_,i)=>answered(i)).length)
+function jump(i:number){
+ position.value=i
+ sheet.value=false
+ nextTick(()=>document.getElementById('question-'+i)?.scrollIntoView({block:'start'}))
+}
 function open(p:Item){
+ position.value=0;sheet.value=false
  specialties.value=[];topic.value=''
  resetChecks()
  task(async()=>{
@@ -211,7 +228,7 @@ async function flush(){
  await saving;saving=undefined
 }
 async function submit(){
- const missing=form.value.questions.filter((q,i)=>q.kind==="photo"?!photos.value.some(x=>x.question===i):!answers.value[i]?.trim()).length
+ const missing=form.value.questions.length-completed.value
  if(!confirm('还有 '+missing+' 题未答。交卷后不可修改，确认提交？'))return
  await flush()
  if(dirty.value)return
@@ -223,7 +240,12 @@ async function submit(){
 function warn(e:BeforeUnloadEvent){if(dirty.value){e.preventDefault();e.returnValue=true}}
 window.addEventListener('beforeunload',warn)
 onBeforeUnmount(()=>{clearTimeout(timer);window.removeEventListener('beforeunload',warn)})
-defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，确定离开？')})
+function author(mode:'generate'|'import'){
+ if(busy.value)return
+ if(!id.value)start()
+ nextTick(()=>editor.value?.querySelector<HTMLElement>(mode==='generate'?'aside textarea':'aside input[type=file]')?.focus())
+}
+defineExpose({items,author,canLeave:()=>!dirty.value||confirm('有未保存的内容，确定离开？')})
 </script>
 <template>
 <section class="papers">
@@ -283,7 +305,19 @@ defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，
 <template v-else>
 <h2>{{form.title}}</h2><p v-if="teacher">发布班级 · {{name}}</p><p>{{form.category}} · {{total}} 分 · {{time(form.due)}} 截止</p>
 <p v-if="form.receipt">已提交 · 回执 {{form.receipt}}</p><p v-else-if="form.closed">已截止，仅供查看</p>
-<article v-for="(q,i) in form.questions" :key="i">
+<div v-if="!teacher" class="line controls">
+<b>{{single?'第 '+(position+1)+' / '+form.questions.length+' 题':'已答 '+completed+' / '+form.questions.length}}</b>
+<button v-if="!narrow" :class="{green:single}" @click="whole=false">单题</button>
+<button v-if="!narrow" :class="{green:!single}" @click="whole=true">整卷</button>
+<button v-if="single" @click="sheet=!sheet" :aria-expanded="sheet">答题卡</button>
+</div>
+<progress v-if="!teacher" :value="completed" :max="form.questions.length" aria-label="答题进度"/>
+<div :class="{exam:!teacher&&!single}">
+<div v-if="!teacher&&(!single||sheet)" class="sheet">
+<button v-for="(_,i) in form.questions" :key="i" :class="{done:answered(i),current:i===position}" :aria-label="'第'+(i+1)+'题'+(answered(i)?'已答':'未答')" @click="jump(i)">{{i+1}}</button>
+</div>
+<div>
+<article v-for="(q,i) in form.questions" :key="i" v-show="!single||position===i" :id="'question-'+i">
 <strong>{{i+1}}. {{q.stem}}</strong>　<small>{{q.points}} 分</small>
 <label class="opt" v-for="(opt,j) in q.options"><input type="radio" :name="'q'+i" :disabled="teacher||frozen" :value="letters[j]" v-model="answers[i]" @change="queue">{{letters[j]}}. {{opt}}</label>
 <div v-if="q.kind==='photo'">
@@ -298,13 +332,30 @@ defineExpose({items,canLeave:()=>!dirty.value||confirm('有未保存的内容，
 </div>
 <textarea v-else-if="!q.options.length" placeholder="在这里输入回答" maxlength="6000" :disabled="teacher||frozen" v-model="answers[i]" @input="queue"/>
 </article>
-<div v-if="teacher&&!form.published" class="line"><button @click="preview=false">返回编辑</button><button class="green" @click="publish">确认并发布</button></div>
-<div v-if="!teacher&&!frozen" class="line"><button @click="flush">保存进度</button><button class="green" @click="task(submit)">提交作业</button></div>
+</div></div>
+<div v-if="single" class="line">
+<button :disabled="!position" @click="jump(position-1)">上一题</button>
+<span>已答 {{completed}} / {{form.questions.length}}</span>
+<button v-if="position+1<form.questions.length" class="green" @click="jump(position+1)">下一题</button>
+</div>
+<div v-if="teacher&&!form.published"  class="line"><button @click="preview=false">返回编辑</button><button class="green" @click="publish">确认并发布</button></div>
+<div v-if="!teacher&&!frozen" class="line"><button @click="flush">保存进度</button><button v-if="!single||position+1===form.questions.length" class="green" @click="task(submit)">提交作业</button></div>
 </template>
 </fieldset>
 <p role="status" :class="{problem:error}" v-if="busy||error||info">{{busy?'正在处理…':error||info}}</p>
 </section></template>
 <style scoped>
+progress{width:100%;height:8px;accent-color:#007e65}
+.exam{display:grid;grid-template-columns:106px minmax(0,1fr);gap:14px;align-items:start}
+.sheet{display:flex;gap:6px;flex-wrap:wrap;position:sticky;top:90px;max-height:60vh;overflow:auto;padding:3px;background:white}
+.sheet button{width:44px;height:44px;background:#f2f7f6}
+.sheet .done{background:#c9f7e6}
+.sheet .current{outline:2px solid #007e65}
+.papers article{scroll-margin-top:145px}
+.exam .opt{display:inline-flex;min-width:46%;margin-right:2%}
+.papers .opt:has(:checked){background:#dcf8ee;outline:1px solid #007e65}
+@media(max-width:699px){.papers .opt{min-height:52px}.sheet{position:static}.papers article{scroll-margin-top:105px}}
+
 .papers{margin:18px 0;overflow-wrap:anywhere}.line,.row,h3{display:flex;align-items:center;gap:10px}.line{justify-content:space-between}.row{width:100%;border-top:1px solid #ddebe5;text-align:left;color:#123347;padding:16px 0}.row span{flex:1}small{display:block;font-size:13px;margin-top:6px}em{font-size:14px;font-style:normal;color:teal}h3{margin:0}.green{background:#00785f;color:white}fieldset{border:0;min-width:0;padding:0;margin:15px 0}
 .pair,.editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
 aside,article{margin:16px 0;padding:18px;background:#f4f9f8;border-radius:14px;min-width:0}

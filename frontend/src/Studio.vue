@@ -66,11 +66,19 @@ function generate(){
   specialties.value=[];saved.value=false
  },'仅为草稿，请核实内容和引用。')
 }
+const planning=ref<HTMLDetailsElement>()
+function prepare(){
+ if(!planning.value)return
+ planning.value.open=true
+ if(agent.value!=='lesson'){agent.value='lesson';plan.value=undefined;specialties.value=[]}
+ planning.value.querySelector('textarea')?.focus()
+}
+defineExpose({prepare})
 </script>
 <template>
-<section class="studio">
+<section class="studio" :class="{split:!admin&&room}">
  <aside v-if="busy||notice" role="status" :class="{error:failed}">{{busy?'处理中…':notice}}</aside>
- <details v-if="room">
+ <details ref="planning" open v-if="room">
   <summary><NotebookPen/> {{admin?'班级教学分析':'AI 备课与教学分析'}}</summary>
   <fieldset :disabled="busy">
    <select v-if="!admin" aria-label="任务类型" v-model="agent" @change="plan=undefined;specialties=[]"><option value="lesson">教案与 PPT</option><option value="manage">班级教学分析</option></select>
@@ -92,7 +100,7 @@ function generate(){
    </article>
   </fieldset>
  </details>
- <details>
+ <details :open="!admin">
   <summary><Library/> 教材知识库 <small>{{catalog?.resources.length||0}} 份资料</small></summary>
   <fieldset v-if="catalog" :disabled="busy">
    <p>{{catalog.embedding?(catalog.pgvector?'pgvector 混合检索':'向量与关键词检索'):'关键词检索'}}{{catalog.rerank?' + 模型重排序':''}} · 默认仅本人可见。授权后，资料片段可能随教学任务发送给已配置的模型。</p>
@@ -138,6 +146,12 @@ function generate(){
 </section>
 </template>
 <style scoped>
+@media(min-width:1180px){
+ .studio.split{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:18px;padding:0;align-items:start;background:transparent}
+ .split>aside{grid-column:1/-1}
+ .split>details{min-width:0;overflow-wrap:anywhere}
+}
+
 .studio{margin:14px 0;padding:4px 18px}
 summary{cursor:pointer;color:#006953;font-weight:600;padding:14px 0}
 summary svg{vertical-align:middle;margin-right:6px}

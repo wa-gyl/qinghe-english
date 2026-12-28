@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import {computed,onUnmounted,ref} from 'vue'
-import {ArrowUpRight,BookOpen,ClipboardCheck,GraduationCap,Users,School,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sun,CalendarDays,LibraryBig} from 'lucide-vue-next'
+import {ArrowUpRight,BookOpen,ClipboardCheck,GraduationCap,Users,School,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sun,Sparkles,LibraryBig} from 'lucide-vue-next'
 type Person={name:string,role:string}
 const p=defineProps<{
- me:Person & {people:Person[],rooms:unknown[]},room?:{name:string,permissions?:string[]},members:Person[],
+ junior:boolean,me:Person & {people:Person[],rooms:unknown[]},room?:{name:string,permissions?:string[]},members:Person[],
  items?:{title:string,due:string,submitted:string,published:string}[],rows?:{submitted:string,version:number}[],
  messages?:number,reviews?:number,report?:{name:string,period:string,completion:number|null,average:number|null,assigned:number,submitted:number,lessons:{completed:string|null}[],skills:{skill:string,n:number,rate:number|null}[]}
 }>()
-defineEmits(['lesson'])
+const emit=defineEmits(['visit'])
 const admin=p.me.role==='admin',student=p.me.role==='student',teacher=p.me.role==='teacher'
-const title=admin?'机构概览':student?'我的学习天地':teacher?'教学工作台':'孩子的学习报告'
+const title=computed(()=>admin?'机构概览':student?(p.junior?'我的学习天地':'学习计划'):teacher?'教学工作台':'孩子的学习报告')
 const now=ref(Date.now())
 const clock=setInterval(()=>now.value=Date.now(),30000)
 onUnmounted(()=>clearInterval(clock))
@@ -19,44 +19,37 @@ const todo=computed(()=>p.items?.filter(x=>!x.submitted&&Date.parse(x.due)>now.v
 const upcoming=computed(()=>todo.value[0])
 const skills=computed(()=>p.report?.skills.filter(x=>x.n&&x.rate!==null)??[])
 const count=(role:string)=>p.me.people.filter(m=>m.role===role).length
-function go(selector:string){
- const el=document.querySelector<HTMLElement>(selector)
- if(!el)return
- if(el instanceof HTMLDetailsElement)el.open=true
- el.tabIndex=-1
- el.focus({preventScroll:true})
- el.scrollIntoView({block:'start'})
-}
+function go(target:string){emit('visit',target)}
 const cards=computed(()=>{
  if(admin)return [
-  [School,'教学班级',p.me.rooms.length,'#settings'],
-  [GraduationCap,'教师账号',count('teacher'),'#accounts'],
-  [Users,'学生账号',count('student'),'#accounts'],
-  [ClipboardCheck,'待审核',p.reviews,'#reviews']]
+  [School,'教学班级',p.me.rooms.length,'settings'],
+  [GraduationCap,'教师账号',count('teacher'),'accounts'],
+  [Users,'学生账号',count('student'),'accounts'],
+  [ClipboardCheck,'待审核',p.reviews,'reviews']]
  if(!p.room)return []
  if(teacher)return [
-  [Users,'本班学生',p.members.filter(m=>m.role==='student').length,'#roster'],
-  ...(publish.value?[[NotebookPen,'我的草稿',p.items?.filter(x=>!x.published).length,'.papers']]:[]),
-  ...(grade.value?[[ClipboardCheck,'待批改',p.rows?.filter(x=>x.submitted&&!x.version).length,'.grading']]:[]),
-  [MessagesSquare,'待处理消息',p.messages,'.inbox']]
+  [Users,'本班学生',p.members.filter(m=>m.role==='student').length,'roster'],
+  ...(publish.value?[[NotebookPen,'我的草稿',p.items?.filter(x=>!x.published).length,'papers']]:[]),
+  ...(grade.value?[[ClipboardCheck,'待批改',p.rows?.filter(x=>x.submitted&&!x.version).length,'grading']]:[]),
+  [MessagesSquare,'待处理消息',p.messages,'inbox']]
  if(student)return [
-  [NotebookPen,'待完成',p.items?todo.value.length:undefined,'.papers'],
-  [ClipboardCheck,'已提交',p.items?.filter(x=>x.submitted).length,'.papers'],
-  [ChartNoAxesCombined,'已公布成绩',p.rows?.length,'.grading'],
-  [MessagesSquare,'未读回复',p.messages,'.inbox']]
+  [NotebookPen,'待完成',p.items?todo.value.length:undefined,'papers'],
+  [ClipboardCheck,'已提交',p.items?.filter(x=>x.submitted).length,'papers'],
+  [ChartNoAxesCombined,'已公布成绩',p.rows?.length,'grading'],
+  [MessagesSquare,'未读回复',p.messages,'inbox']]
  const d=p.report
  return [
-  [ClipboardCheck,'作业提交',d?d.submitted+' / '+d.assigned:undefined,'.insight'],
-  [ChartNoAxesCombined,'平均分',d?.average,'.insight'],
-  [BookOpen,'累计自报已学',d?d.lessons.filter(l=>l.completed).length+' / '+d.lessons.length:undefined,'.insight'],
-  [MessagesSquare,'未读审批',p.messages,'.inbox']]
+  [ClipboardCheck,'作业提交',d?d.submitted+' / '+d.assigned:undefined,'insight'],
+  [ChartNoAxesCombined,'平均分',d?.average,'insight'],
+  [BookOpen,'累计自报已学',d?d.lessons.filter(l=>l.completed).length+' / '+d.lessons.length:undefined,'insight'],
+  [MessagesSquare,'未读审批',p.messages,'inbox']]
 })
 </script>
 <template>
-<div class="dashboard" :class="me.role">
+<div class="dashboard" :class="[me.role,{junior}]">
  <div class="banner">
   <div class="artwork" aria-hidden="true"><div class="orb"></div><div class="ridge"></div><div class="ridge near"></div>
-   <img v-if="student" src="/fox.png" alt=""><LibraryBig v-else-if="admin"/><BookOpen v-else-if="teacher"/><Sun v-else/>
+   <img v-if="student&&junior" src="/fox.png" alt=""><LibraryBig v-else-if="admin"/><BookOpen v-else-if="teacher||student"/><Sun v-else/>
   </div>
   <div class="intro">
    <span>{{me.name}}，你好</span>
@@ -77,27 +70,28 @@ const cards=computed(()=>{
  <div v-if="me.role==='parent'&&report" class="overview">
   <div><strong>作业完成率</strong><span>{{report.completion==null?'暂无作业':report.completion+'%'}}</span></div>
   <progress v-if="report.completion!=null" max="100" :value="report.completion" aria-label="作业完成率"/>
-  <div v-for="s in skills" :key="s.skill"><span>{{s.skill}} · {{s.n}} 次{{s.n<5?'（样本少）':''}}</span><meter min="0" max="100" :value="s.rate??0" :aria-label="s.skill+'得分率'"/>{{s.rate}}%</div>
+  <div v-for="s in skills.slice(0,2)" :key="s.skill"><span>{{s.skill}} · {{s.n}} 次{{s.n<5?'（样本少）':''}}</span><meter min="0" max="100" :value="s.rate??0" :aria-label="s.skill+'得分率'"/>{{s.rate}}%</div>
   <p v-if="!skills.length">暂无分项数据。教师标注知识点并公布成绩后，这里会显示各项得分率。</p>
  </div>
+ <button v-if="admin&&reviews" class="pending" @click="go('reviews')"><ClipboardCheck/>有 {{reviews}} 条归属申请待处理 <ArrowUpRight/></button>
  <nav aria-label="常用操作">
-  <button v-if="room&&(student||publish)" class="lead" @click="$emit('lesson')"><BookOpen/>{{student?'小禾 AI 课堂':'课件与讲稿'}}</button>
-  <button v-if="room&&(student||publish)" @click="go('.papers')"><NotebookPen/>{{student?'做作业':'作业管理'}}</button>
-  <button v-if="room&&grade" @click="go('.grading')"><ClipboardCheck/>批改作业</button>
-  <button v-if="room&&(student||me.role==='parent'||grade)" @click="go('.insight')"><ChartNoAxesCombined/>{{me.role==='parent'?'切换孩子与周期':'查看学情'}}</button>
-  <button v-if="room&&!admin" @click="go('.inbox')"><MessagesSquare/>{{teacher?'问答与审批':student?'问老师':'申请请假'}}</button>
-  <button v-if="admin" @click="go('#reviews')"><Users/>归属审批</button>
-  <button v-else-if="!student||!room" @click="go('#apply')"><Users/>{{teacher?'申请任教':student?'申请入班':'申请绑定'}}</button>
-  <button v-if="admin&&room" class="lead" @click="go('#roster')"><Users/>任教管理</button>
-  <button v-if="admin" @click="go('#settings')"><School/>班级设置</button>
-  <button v-if="admin" @click="go('#accounts')"><Users/>机构账号</button>
-  <button v-if="admin" @click="go('#operations')"><Users/>账号与学籍</button>
-  <button v-if="room&&teacher" @click="go('#progress')"><CalendarDays/>教学进度</button>
-  <button @click="go(admin?'#enroll':'.office')"><School/>{{admin?'账号建档':teacher?'教材与教务':student?'班级与进度':'绑定与进度'}}</button>
+  <button v-if="room&&(student||publish)" class="lead" @click="go('lesson')"><BookOpen/>{{student?'小禾 AI 课堂':'课件与讲稿'}}</button>
+  <button v-if="room&&(student||publish)" @click="go('papers')"><NotebookPen/>{{student?'做作业':'作业管理'}}</button>
+  <button v-if="room&&grade" @click="go('grading')"><ClipboardCheck/>批改作业</button>
+  <button v-if="room&&(student||me.role==='parent'||grade)" @click="go('insight')"><ChartNoAxesCombined/>{{me.role==='parent'?'切换孩子与周期':'查看学情'}}</button>
+  <button v-if="room&&!admin&&members.length" @click="go('inbox')"><MessagesSquare/>{{teacher?'问答与审批':student?'问老师':'申请请假'}}</button>
+  <button v-if="admin" @click="go('reviews')"><Users/>归属审批</button>
+  <button v-else-if="!room" @click="go('office')"><Users/>{{teacher?'申请任教':student?'申请入班':'申请绑定'}}</button>
+  <button v-if="admin&&room" class="lead" @click="go('roster')"><Users/>任教管理</button>
+  <button v-if="teacher||admin" @click="go('ai')"><Sparkles/>AI 中心</button>
+  <button v-if="admin||(room&&!teacher)" @click="go(admin?'enroll':'office')"><School/>{{admin?'账号建档':student?'班级与进度':'绑定与进度'}}</button>
  </nav>
 </div>
 </template>
 <style scoped>
+.pending{width:100%;justify-content:flex-start;background:#fff6df;color:#855008;padding:16px;margin-bottom:12px}
+.dashboard.junior{--ink:#006554;--sky:#009475;--hill:#48b494;--front:#80d8ab}
+
 .dashboard{--ink:#12574f;--sky:#176f65;--hill:#279380;--front:#48b494}
 .student{--ink:#284b80;--sky:#3864a3;--hill:#5585c2;--front:#78a9dd}
 .parent{--ink:#344476;--sky:#505f97;--hill:#737fc0;--front:#959ed2}

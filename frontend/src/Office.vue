@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import Operations from './Operations.vue'
-import {ref,computed,watch} from 'vue'
+import {ref,computed,watch,nextTick} from 'vue'
 type Row=Record<string,string>
-const props=defineProps<{me:{role:string,people:{name:string,id:string,role:string,login?:string}[],rooms:{id:string,name:string,permissions?:string[]}[]},room:string,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
-const emit=defineEmits(['reload'])
+const props=defineProps<{page:string,me:{role:string,people:{name:string,id:string,role:string,login?:string}[],rooms:{id:string,name:string,permissions?:string[]}[]},room:string,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
+const emit=defineEmits(['reload','visit'])
 const admin=props.me.role==='admin',teacher=props.me.role==='teacher'
 const base='classes/'+props.room
 const rights=computed(()=>props.me.rooms.find(x=>x.id===props.room)?.permissions??[])
@@ -29,7 +29,8 @@ function status(x:Account){
 }
 function find(login:string){
  search.value=login;filter.value=''
- document.querySelector<HTMLElement>('#accounts input')?.focus()
+ emit('visit','accounts')
+ nextTick(()=>document.querySelector<HTMLElement>('#accounts input')?.focus())
 }
 const states:Record<string,string>={pending:'待审批',approved:'已通过',rejected:'已拒绝'}
 async function load(){
@@ -113,7 +114,7 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <h3>教务管理</h3>
 <div v-if="notice" role="status" @click="notice=''">{{notice}}　×</div>
 <fieldset :disabled="busy">
-<section id="enroll" v-if="admin">
+<section v-if="admin" v-show="page==='enroll'" id="enroll">
 <h3>账号建档</h3>
 <div class="modes">
 <button :aria-pressed="!batch" @click="batch=false">单个创建</button>
@@ -160,8 +161,8 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 </div>
 <button @click="created=[]">隐藏密码</button></div>
 </section>
-<Operations ref="ops" v-if="admin" :people="me.people" :rooms="me.rooms" :room="room" :api="api" :epoch="epoch" @reload="emit('reload')"/>
-<section id="accounts" v-if="admin">
+<Operations v-show="page==='operations'" ref="ops" v-if="admin" :people="me.people" :rooms="me.rooms" :room="room" :api="api" :epoch="epoch" @reload="emit('reload')"/>
+<section v-if="admin" v-show="page==='accounts'" id="accounts">
 <h3>机构账号 · {{matches.length}} 个</h3>
 <p>跨班级查询教师、学生和家长。管理员新建的账号可直接登录。</p>
 <div class="filters"><input type="search" aria-label="搜索账号或姓名" placeholder="搜索账号或姓名" v-model="search">
@@ -172,10 +173,10 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <div v-for="x in matches" :key="x.id" class="account">
 <div><strong>{{x.name}}</strong> · {{x.login}}<br><span>{{roleNames[x.role]}} · <span :class="{attention:!x.active||x.warning}">{{status(x)}}</span></span></div>
 <button v-if="x.approval==='pending'" @click="decide('teachers/'+x.id,true)">通过审核</button>
-<button v-else-if="x.active" @click="ops?.selectUser(x.id)">前往重置密码</button>
+<button v-else-if="x.active" @click="emit('visit','operations');$nextTick(()=>ops?.selectUser(x.id))" >前往重置密码</button>
 </div></div>
 </section>
-<section id="settings" v-if="admin">
+<section v-if="admin" v-show="page==='settings'" id="settings">
 <h3>班级设置</h3>
 <input v-model.trim="roomName" placeholder="输入新班级名称">
 <button :disabled="!roomName" @click="perform(()=>api('classes',{name:roomName}),'已创建',true)">新建班级</button>
@@ -199,7 +200,7 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <button v-if="available.length" :disabled="!targetRoom" @click="apply">提交申请</button>
 </template>
 </section>
-<section id="reviews"><h3>{{admin?'归属审批中心':'申请记录'}}</h3>
+<section v-show="!admin||page==='reviews'" id="reviews" ><h3>{{admin?'归属审批中心':'申请记录'}}</h3>
 <p v-if="admin&&requests.length">批准前请核实申请人身份和监护关系。</p>
 <p v-if="!pending.length&&!requests.length">暂无记录</p>
 <div v-for="x in pending">教师 · {{x.name}}（{{x.login}}）
@@ -220,7 +221,7 @@ defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=
 <a v-if="books.find(b=>b.id===book)?.filename" :href="'/api/v1/books/'+book+'/file'">下载原件</a>
 <button v-if="rights.includes('publish')" @click="perform(()=>api(base+'/books/'+book,{},'PUT'),'已关联当前班级')">当前班选用</button>
 </template></section>
-<section v-if="room" id="progress"><h3>班级教学进度</h3>
+<section v-if="room" v-show="!admin||page==='progress'" id="progress" ><h3>班级教学进度</h3>
 <p v-if="!progress.length">尚未关联教材</p>
 <template v-if="rights.includes('teach')&&progress.length">
 <select v-model="lesson"><option value="">请选择已授课次</option><option v-for="l in progress" :value="l.id">{{l.book}} · {{l.unit}} · {{l.title}}</option></select>

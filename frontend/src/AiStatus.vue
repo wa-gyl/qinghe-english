@@ -55,7 +55,7 @@ onMounted(()=>run('load'))
 </script>
 <template>
 <section class="ai">
- <details>
+ <details open>
   <summary><Bot/> AI 管理中心 · 模型、提示词与技能 <span>{{saved?.ready?'模型已配置':'未启用或使用本地功能'}}</span></summary>
   <label>配置范围<select :value="agent" :disabled="busy" @change="switchAgent">
    <option value="default">机构默认模型与学生授权</option>

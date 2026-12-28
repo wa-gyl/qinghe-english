@@ -46,7 +46,7 @@ async function send(action:string,row?:Row){
 defineExpose({count})
 </script>
 <template>
-<details class="inbox">
+<details open class="inbox">
  <summary><MessagesSquare/>{{title}}<strong v-if="count">{{count}} {{teacher?'待处理':'未读'}}</strong><span v-else>共 {{rows.length}} 条</span></summary>
  <div class="line"><small>本班消息每 30 秒更新</small><button @click="load" :disabled="busy">刷新消息</button></div>
  <p v-if="error" role="alert">{{error}}</p>
