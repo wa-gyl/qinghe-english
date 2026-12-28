@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onUnmounted,ref} from 'vue'
-import {ArrowUpRight,BookOpen,ClipboardCheck,GraduationCap,Users,School,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sun,Sparkles,LibraryBig} from 'lucide-vue-next'
+import {ArrowUpRight,BookOpen,ClipboardCheck,GraduationCap,Users,School,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sun,LibraryBig} from 'lucide-vue-next'
 type Person={name:string,role:string}
 const p=defineProps<{
  junior:boolean,me:Person & {people:Person[],rooms:unknown[]},room?:{name:string,permissions?:string[]},members:Person[],
@@ -25,7 +25,7 @@ const cards=computed(()=>{
   [School,'教学班级',p.me.rooms.length,'settings'],
   [GraduationCap,'教师账号',count('teacher'),'accounts'],
   [Users,'学生账号',count('student'),'accounts'],
-  [ClipboardCheck,'待审核',p.reviews,'reviews']]
+  [ClipboardCheck,'待审批',p.reviews,'reviews']]
  if(!p.room)return []
  if(teacher)return [
   [Users,'本班学生',p.members.filter(m=>m.role==='student').length,'roster'],
@@ -41,8 +41,8 @@ const cards=computed(()=>{
  return [
   [ClipboardCheck,'作业提交',d?d.submitted+' / '+d.assigned:undefined,'insight'],
   [ChartNoAxesCombined,'平均分',d?.average,'insight'],
-  [BookOpen,'累计自报已学',d?d.lessons.filter(l=>l.completed).length+' / '+d.lessons.length:undefined,'insight'],
-  [MessagesSquare,'未读审批',p.messages,'inbox']]
+  [BookOpen,'自报已学课次',d?d.lessons.filter(l=>l.completed).length+' / '+d.lessons.length:undefined,'insight'],
+  [MessagesSquare,'请假回复',p.messages,'inbox']]
 })
 </script>
 <template>
@@ -65,27 +65,14 @@ const cards=computed(()=>{
  <div class="cards">
   <button v-for="[icon,label,value,selector] in cards" :key="String(label)" @click="go(String(selector))">
    <component :is="icon"/><span>{{label}}</span><strong>{{value??'—'}}</strong><ArrowUpRight class="arrow"/>
+   <progress v-if="me.role==='parent'&&label==='作业提交'&&report?.completion!=null" max="100" :value="report.completion" :aria-label="'作业完成率 '+report.completion+'%'"/>
   </button>
  </div>
- <div v-if="me.role==='parent'&&report" class="overview">
-  <div><strong>作业完成率</strong><span>{{report.completion==null?'暂无作业':report.completion+'%'}}</span></div>
-  <progress v-if="report.completion!=null" max="100" :value="report.completion" aria-label="作业完成率"/>
+ <div v-if="me.role==='parent'&&skills.length" class="overview">
+  <strong>分项学习表现</strong>
   <div v-for="s in skills.slice(0,2)" :key="s.skill"><span>{{s.skill}} · {{s.n}} 次{{s.n<5?'（样本少）':''}}</span><meter min="0" max="100" :value="s.rate??0" :aria-label="s.skill+'得分率'"/>{{s.rate}}%</div>
-  <p v-if="!skills.length">暂无分项数据。教师标注知识点并公布成绩后，这里会显示各项得分率。</p>
  </div>
- <button v-if="admin&&reviews" class="pending" @click="go('reviews')"><ClipboardCheck/>有 {{reviews}} 条归属申请待处理 <ArrowUpRight/></button>
- <nav aria-label="常用操作">
-  <button v-if="room&&(student||publish)" class="lead" @click="go('lesson')"><BookOpen/>{{student?'小禾 AI 课堂':'课件与讲稿'}}</button>
-  <button v-if="room&&(student||publish)" @click="go('papers')"><NotebookPen/>{{student?'做作业':'作业管理'}}</button>
-  <button v-if="room&&grade" @click="go('grading')"><ClipboardCheck/>批改作业</button>
-  <button v-if="room&&(student||me.role==='parent'||grade)" @click="go('insight')"><ChartNoAxesCombined/>{{me.role==='parent'?'切换孩子与周期':'查看学情'}}</button>
-  <button v-if="room&&!admin&&members.length" @click="go('inbox')"><MessagesSquare/>{{teacher?'问答与审批':student?'问老师':'申请请假'}}</button>
-  <button v-if="admin" @click="go('reviews')"><Users/>归属审批</button>
-  <button v-else-if="!room" @click="go('office')"><Users/>{{teacher?'申请任教':student?'申请入班':'申请绑定'}}</button>
-  <button v-if="admin&&room" class="lead" @click="go('roster')"><Users/>任教管理</button>
-  <button v-if="teacher||admin" @click="go('ai')"><Sparkles/>AI 中心</button>
-  <button v-if="admin||(room&&!teacher)" @click="go(admin?'enroll':'office')"><School/>{{admin?'账号建档':student?'班级与进度':'绑定与进度'}}</button>
- </nav>
+ <button v-if="!admin&&!room" class="pending" @click="go('office')"><Users/>{{teacher?'申请任教':student?'申请入班':'申请绑定'}}</button>
 </div>
 </template>
 <style scoped>
@@ -114,20 +101,16 @@ h1{font-size:32px;margin:4px 0;letter-spacing:1px}
 .cards button:nth-child(3) svg:first-child{background:#fff2d8;color:#a66104}
 .cards strong{grid-column:1/-1;font-size:27px;color:var(--ink);font-variant-numeric:tabular-nums}
 .arrow{position:absolute;right:12px;bottom:18px;color:#739393;width:17px}
-nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 20px}
-nav button{min-height:44px;font-size:14px;padding:10px 14px;color:var(--ink);font-weight:600}
-nav .lead{color:white;background:var(--ink)}
 .overview{padding:18px;background:white;border-radius:16px}
 .overview div{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;margin:6px 0}
 progress,meter{width:100%;accent-color:#087861;height:15px;min-width:0}
 meter{flex:1}
-.overview p{margin:6px 0 0}
+progress{grid-column:1/-1;height:6px}
 @media(max-width:760px){
 .cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .cards button{padding:12px;gap:5px;font-size:13px}
 .cards strong{font-size:23px}
 .intro{padding:20px 34% 20px 18px;font-size:13px}
 h1{font-size:23px}.artwork svg,.artwork img{right:9%;width:77%}.orb{width:74px;height:74px;right:19%}
-nav{display:grid;grid-template-columns:1fr 1fr}nav button{padding:8px 4px;gap:5px}
 }
 </style>

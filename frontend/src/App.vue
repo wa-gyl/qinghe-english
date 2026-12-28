@@ -35,25 +35,46 @@ const links=computed(()=>{
  const list=[{id:'home',label:'首页',icon:House}]
  function add(id:string,label:string,icon:typeof House){list.push({id,label,icon})}
  if(admin.value){
-  add('reviews','归属审批',ClipboardCheck)
-  add('accounts','账号管理',Users)
-  add('ai','AI 中心',Sparkles)
+  add('accounts','账号列表',Users)
   add('enroll','账号建档',NotebookPen)
-  add('operations','账号与学籍',Users)
+  add('operations','密码与学籍',KeyRound)
   add('settings','班级设置',School)
- }else if(room.value){
-  if(student||publish)add('papers',student?'作业':'作业管理',NotebookPen)
+  if(room.value)add('roster','任教管理',Users)
+  add('reviews','归属审批',ClipboardCheck)
+  if(room.value)add('progress','教学进度',BookOpen)
+  add('ai','AI 中心',Sparkles)
+ }else{
+  if(room.value){
+   if(staff&&publish)add('lesson','课件与讲稿',BookOpen)
+   if(student||publish)add('papers',student?'作业':'作业管理',NotebookPen)
+   if(student)add('lesson','AI 课堂',BookOpen)
+   if(!staff||grade)add('grading',staff?'批改作业':'成绩明细',ClipboardCheck)
+   if(!staff||grade||publish)add('insight','学情报告',ChartNoAxesCombined)
+   if(members.value.length)add('inbox',staff?'问答与审批':student?'问老师':'请假',MessagesSquare)
+  }
+  add('office',staff?'教材与教务':student?'入班与进度':'绑定与进度',School)
+  if(room.value)add('roster','班级成员',Users)
   if(staff)add('ai','AI 中心',Sparkles)
-  if(student||publish)add('lesson',student?'AI 课堂':'课件与讲稿',BookOpen)
-  if(!staff||grade)add('grading',staff?'批改作业':'成绩',ClipboardCheck)
-  if(!staff||grade||publish)add('insight','学情报告',ChartNoAxesCombined)
-  if(members.value.length)add('inbox',staff?'问答与审批':student?'问老师':'请假',MessagesSquare)
- }else if(staff)add('ai','AI 中心',Sparkles)
- if(room.value)add('roster',admin.value?'任教管理':'班级成员',Users)
- if(!admin.value)add('office',staff?'教材与教务':student?'我的班级':'绑定与进度',School)
- else if(room.value)add('progress','教学进度',BookOpen)
+ }
  return list
 })
+const groups=computed(()=>{
+ if(admin.value)return [
+  {label:'账号管理',ids:['accounts','enroll','operations']},
+  {label:'班级管理',ids:['settings','roster']}]
+ if(me.value?.role==='teacher')return []
+ return [
+  {label:'成绩与学情',ids:['grading','insight']},
+  {label:me.value?.role==='student'?'我的班级':'孩子与班级',ids:['office','roster']}]
+})
+const activeGroup=computed(()=>groups.value.find(g=>g.ids.includes(page.value)))
+const primary=computed(()=>links.value.flatMap(x=>{
+ const group=groups.value.find(g=>g.ids.includes(x.id))
+ if(!group)return [x]
+ return group.ids[0]===x.id?[{...x,label:group.label}]:[]
+}))
+const active=computed(()=>activeGroup.value?.ids[0]??page.value)
+const overflow=computed(()=>primary.value.length>5?primary.value.slice(4):[])
 function author(mode:'generate'|'import'){
  visit('papers')
  if(page.value==='papers')papers.value?.author(mode)
@@ -69,7 +90,9 @@ function visit(id:string,push=true){
  nextTick(()=>window.scrollTo(0,0))
 }
 window.addEventListener('popstate',e=>{
- if(me.value&&!change.value)visit(links.value.some(x=>x.id===e.state?.page)?e.state.page:'home',false)
+ if(!me.value||change.value)return
+ const id=e.state?.page
+ visit(links.value.some(x=>x.id===id)||(id==='more'&&overflow.value.length)?id:'home',false)
 })
 const studio=ref<InstanceType<typeof Studio>>()
 const lesson=ref<InstanceType<typeof Classroom>>()
@@ -100,7 +123,7 @@ function switchRoom(e:Event){
  else el.value=room.value
 }
 async function select(id:string){
- if(room.value!==id)page.value='home'
+ if(room.value!==id&&(!admin.value||!id))page.value='home'
  room.value=id;members.value=[]
  if(id) members.value=await api('classes/'+id)
 }
@@ -140,18 +163,20 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <button class="primary" :disabled="busy">{{busy?'请稍候':resetting?'改密并登录':change?'确认修改':'登录'}}<ArrowRight/></button>
 <button type="button" v-if="resetting" @click="clear();msg=''">返回登录</button><p v-else-if="!change">忘记密码？请联系机构管理员。</p></form></main>
 <main v-else class="workspace">
-<nav class="rail" aria-label="主导航">
-<button v-for="x in links" :key="x.id" :aria-current="page===x.id?'page':undefined" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button>
-<button class="more" :aria-current="page==='more'?'page':undefined" @click="visit('more')"><Menu/>更多</button>
+<nav class="rail" :class="{compact:overflow.length}" aria-label="主导航">
+<button v-for="x in primary" :key="x.id" :aria-current="active===x.id?'page':undefined" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button>
+<button v-if="overflow.length" class="more" :aria-current="page==='more'||overflow.some(x=>x.id===active)?'page':undefined" @click="visit('more')"><Menu/>更多</button>
 </nav>
 <div class="toolbar">
-<button v-if="page!=='home'" @click="visit('home')">← 首页</button>
-<b>{{links.find(x=>x.id===page)?.label||'更多'}} · {{roles[me.role]}}端</b>
-<select v-if="room" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
+<b>{{primary.find(x=>x.id===active)?.label||'更多'}} · {{roles[me.role]}}端</b>
+<select v-if="room&&(!admin||['operations','settings','roster','progress','ai'].includes(page))" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
 <button :disabled="busy" @click="canLeave()&&run(refresh)">刷新</button>
 </div>
-<div v-if="page==='more'" class="shortcuts"><button v-for="x in links.slice(1)" :key="x.id" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button></div>
+<div v-if="page==='more'" class="shortcuts"><button v-for="x in overflow" :key="x.id" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button></div>
 <button v-if="me.role==='student'&&page==='home'" class="age" @click="switchAge">{{junior?'儿童版 · 7–10 岁':'青少年版 · 11–15 岁'}} ⇄</button>
+<nav v-if="activeGroup" class="subnav" :aria-label="activeGroup.label">
+<button v-for="x in links.filter(x=>activeGroup?.ids.includes(x.id))" :key="x.id" :aria-current="page===x.id?'page':undefined" @click="visit(x.id)">{{x.label}}</button>
+</nav>
 <Dashboard v-if="page==='home'" :junior="junior" @visit="visit"  :key="me.id+room" :me="me" :room="current" :members="members"
  :items="papers?.items" :rows="grading?.rows" :messages="inbox?.count" :reviews="office?.reviews"
  :report="report?.data"/>
@@ -203,14 +228,17 @@ body:has(.rail) header{position:sticky;top:0;z-index:6;padding:0 3%;border-botto
 .shortcuts button{padding:16px;background:white;box-shadow:0 3px 14px #16443b09}
 .age{margin-bottom:10px}
 .junior button{font-size:17px;min-height:54px}
-.workspace .dashboard nav button{min-height:48px}
+.subnav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.subnav [aria-current]{background:#007e65;color:white}
+@media(max-width:420px){.rail button,.subnav button{font-size:12px}.subnav button{padding:12px 8px}}
 .workspace .studio>details[open]{background:white;border-radius:16px;padding:20px}
 @media(max-width:950px){
 .workspace{margin:14px auto calc(100px + env(safe-area-inset-bottom));width:94%}
 .rail{inset:auto 0 0;width:100%;background:white;display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -3px 18px #123c4412}
 .rail button,.rail .more{display:flex;flex-direction:column;align-items:center;gap:4px;padding:7px 0;font-size:13px;color:#356059;margin:0}
 .rail button:hover{background:#eaf7f2}
-.rail button:nth-child(n+5):not(.more){display:none}
+.rail.compact button:nth-child(n+5):not(.more){display:none}
+.rail button{min-width:0;font-size:clamp(11px,3.2vw,13px)}
 .toolbar{gap:6px;font-size:14px;margin-bottom:10px}
 .toolbar button{padding:9px 6px}
 .toolbar select{padding:8px}
