@@ -1159,3 +1159,65 @@ def test_personal_practice(db,monkeypatch):
     assert t.get(path).json()['topics'][0]['affected']==1
     query(db,'DELETE FROM guardians')
     assert p.get(person).status_code==403
+
+def test_tailored(db,monkeypatch):
+    from uuid import uuid4
+    from datetime import datetime,timezone,timedelta
+    import ai
+    t,s,p,other=[client(x) for x in ['teacher','student','parent','student2']]
+    sid=s.get('me').json()['id']
+    base='classes/'+s.get('me').json()['rooms'][0]['id']
+    path=base+'/insights'
+    person=path+'?student='+sid
+    key=str(uuid4())
+    paper=base+'/papers/'+key
+    now=datetime.now(timezone.utc)-timedelta(hours=1)
+    data=dict(title='Unit',category='课后作业',opens=now.isoformat(),due=(now+timedelta(days=1)).isoformat(),
+              questions=[dict(stem='Original '+str(i),key='hidden') for i in range(6)])
+    assert t.put(paper,json=data).is_success and t.post(paper+'/publish',json=dict(revision=1)).is_success
+    tag=t.post(path+'/topics',json=dict(name='时态',skill='语法')).json()['id']
+    assert t.put(path+'/tags/'+key+'/0',json=[tag]).is_success
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','local',True,True))
+    calls=[]
+    items=[dict(stem='New '+str(i),options=['first','second','third'],key=i) for i in range(3)]
+    def chat(prompt,data,**kw):
+        calls.append(data)
+        return dict(topics=[dict(name='介词',skill='语法')]*5,items=items)
+    monkeypatch.setattr(ai,'chat',chat)
+    recognize=path+'/recognize/'+key
+    assert s.post(recognize).status_code==403
+    assert t.post(recognize).json()['count']==5
+    assert 'Original 0' not in calls[0] and 'hidden' not in calls[0]
+    assert t.post(recognize).json()['count']==0
+    assert s.post(paper+'/submit',json=dict(revision=0)).is_success
+    grade=base+'/grading/'+key+'/reviews/'+sid
+    assert t.put(grade,json=dict(scores=[0,1,2,3,5,0],version=0)).is_success
+    url=grade+'/tailored'
+    create=url+'?version=1'
+    assert t.post(create).status_code==403
+    assert t.post(grade+'/release?version=1').is_success
+    for c in (p,s,other):
+        assert c.post(create).status_code==403
+    draft=t.post(create).json()
+    assert draft['name']=='时态' and 'Original 0' in calls[-1] and 'Original 1' not in calls[-1]
+    assert 'hidden' not in calls[-1] and sid not in calls[-1]
+    assert t.post(create).json()==draft and len(calls)==2
+    assigned=path+'/assigned'
+    assert not s.get(assigned).json()
+    send=url+'/'+draft['id']
+    assert t.post(send,json=dict(items=items[:2])).status_code==422
+    items[0].update(stem='Answer: A')
+    assert t.post(send,json=dict(items=items)).status_code==422
+    items[0].update(stem='Edited',key=2)
+    for c in (p,s,other):
+        assert c.post(send,json=dict(items=items)).status_code==403
+    assert t.post(send,json=dict(items=items)).is_success
+    assert t.post(send,json=dict(items=items)).status_code==409
+    run=s.get(assigned).json()[0]['id']
+    for c in (p,t,other):
+        assert c.post(assigned+'/'+run).status_code==403
+    visible=s.post(assigned+'/'+run).json()['items']
+    assert visible[0]['stem']=='Edited' and all('key' not in x for x in visible)
+    assert s.post(path+'/practice/'+run+'/submit',json=dict(answers=[2,1,2])).json()['scores']==[True]*3
+    assert not s.get(assigned).json()
+    assert next(t for t in p.get(person).json()['topics'] if t['name']=='时态')['practice']['passed']==3

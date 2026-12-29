@@ -2,7 +2,7 @@
 import PracticeSet from './PracticeSet.vue'
 import {ref,watch,computed} from 'vue'
 import {ClipboardCheck} from 'lucide-vue-next'
-type Row={id:string,title:string,student:string,name:string,submitted:string,show_keys:boolean,version:number,total:number,maximum:number,released:string}
+type Row={tailored:'待审核'|'已发放'|null,id:string,title:string,student:string,name:string,submitted:string,show_keys:boolean,version:number,total:number,maximum:number,released:string}
 type Q={stem:string,options:string[],points:number,kind:string}
 type Paper={tags:{position:number,id:string,name:string,skill:string}[],id:string,title:string,questions:Q[],answers:Record<number,string>,keys:string[],scores:number[]|null}
 type Review=Paper & {automatic:(number|null)[],history:{scores:number[],version:number,total:number,note:string,created:string}[],photos:{id:string,question:number}[]}
@@ -13,6 +13,32 @@ const rows=ref<Row[]>([]),papers=ref<Paper[]>([]),selected=ref<Row>(),detail=ref
 const scores=ref<(number|string|null)[]>([]),note=ref(''),busy=ref(false),msg=ref(''),wrong=ref(true)
 const hints=ref<Record<number,{transcription:string,comment:string,score:number|null}>>({})
 const stage=ref('全部')
+const autoSet=ref(false)
+const insight='classes/'+props.room+'/insights'
+const assigned=ref<{id:string,focus:string,title:string}[]>([])
+type Draft={id:string,name:string,items:{stem:string,options:string[],key:number}[]}
+const draft=ref<Draft>()
+const invalid=computed(()=>{
+ const items=draft.value?.items??[]
+ if(new Set(items.map(x=>x.stem.trim().toLowerCase())).size!==items.length)return '三道题的题干不能重复'
+ for(const [i,x] of items.entries()){
+  if(!x.stem.trim()||x.options.some(o=>!o.trim()))return '请补全第 '+(i+1)+' 题'
+  if(new Set(x.options.map(o=>o.trim().toLowerCase())).size!==3)return '第 '+(i+1)+' 题的选项不能重复'
+ }
+ return ''
+})
+async function generate(r:Row,automatic=false){
+ if(!automatic&&!r.tailored&&!confirm('确认已脱敏并获授权？将发送失分题干、知识点和得分率至机构模型。'))return
+ const data=await props.api(path(r)+'/tailored?version='+r.version,{})
+ selected.value=r;draft.value=data
+ r.tailored='待审核'
+}
+async function approve(){
+ const d=draft.value,r=selected.value
+ if(!d||!r||!confirm('已确认题面无泄题、选项与答案正确，发放给'+r.name+'？'))return
+ await props.api(path(r)+'/tailored/'+d.id,{items:d.items})
+ draft.value=undefined;await load();msg.value='已发放至学生成绩页，练习不计入正式成绩。'
+}
 function state(r:Row){
  return !r.submitted?'未交':!r.version?'待复核':r.released?'已公布':'待公布'
 }
@@ -38,6 +64,7 @@ async function load(){
  topic.value='';rows.value=[];papers.value=[]
  rows.value=await props.api(base)
  if(props.role==='student'){
+  assigned.value=await props.api(insight+'/assigned')
   papers.value=await props.api(base+'/answers')
   corrections.value=await props.api(correctionURL)
  }
@@ -64,6 +91,10 @@ async function release(r:Row){
  if(!confirm('向'+r.name+'及绑定家长公布 '+r.total+' 分？答案状态不变。'))return
  await props.api(path(r)+'/release?version='+r.version,{})
  await load()
+ if(autoSet.value){
+  try{await generate(r,true)}
+  catch(e){msg.value='成绩已公布，未生成练习。'+(e as Error).message}
+ }
 }
 async function ai(i:number){
  if(!selected.value||!confirm('确认已取得授权并完成脱敏？本题及学生作答（含照片）将发送给机构配置的模型。'))return
@@ -82,11 +113,24 @@ defineExpose({rows})
 <template>
 <section class="grading">
 <div class="bar"><h3><ClipboardCheck/> {{role==='teacher'?'批改与成绩':'已公布成绩'}}</h3>
-<button v-if="detail" :disabled="busy" @click="detail=undefined;msg=''">返回名单</button>
+<button v-if="draft" :disabled="busy" @click="draft=undefined;msg=''">返回名单 · 放弃未发放的修改</button>
+<button v-else-if="detail" :disabled="busy" @click="detail=undefined;msg=''">返回名单</button>
 <button v-else :disabled="busy" @click="run(load)">刷新成绩</button></div>
 <p class="scope">当前班级 · {{roomName}}</p>
 <fieldset :disabled="busy">
-<template v-if="detail&&selected">
+<template v-if="draft&&selected">
+<div class="notebook"><strong>小禾 AI · 专项练习审核</strong>{{selected.name}} · {{selected.title}} · {{draft.name}}</div>
+<p>请核对题干与选项，勾选唯一正确答案。学生仅收到审核后的题面。</p>
+<article v-for="(q,i) in draft.items" :key="i" class="editor">
+<label>第 {{i+1}} 题<textarea v-model="q.stem" maxlength="600" rows="2" required/></label>
+<div v-for="(_,j) in q.options" :key="j" class="choice">
+<label><input type="radio" :name="'answer'+i" :value="j" v-model="q.key">{{'ABC'[j]}}</label>
+<input :aria-label="'第'+(i+1)+'题选项'+'ABC'[j]" v-model="q.options[j]" maxlength="180" required>
+</div></article>
+<p v-if="invalid" role="alert">{{invalid}}</p>
+<button class="primary" :disabled="!!invalid" @click="run(approve)">审核通过并发放给 {{selected.name}}</button>
+</template>
+<template v-else-if="detail&&selected">
 <h4>{{selected.title}} · {{selected.name}}</h4>
 <article v-for="(q,i) in detail.questions">
 <strong>{{i+1}}. {{q.stem}}</strong>
@@ -109,6 +153,12 @@ defineExpose({rows})
 <p v-else>无登记或修改成绩权限</p>
 </template>
 <template v-else>
+<label class="notebook" v-if="role==='teacher'&&rights.includes('publish')&&rights.includes('record')">
+<input type="checkbox" v-model="autoSet">本次在本班公布成绩时自动出题 · 同意发送已脱敏的失分题干、知识点和得分率至机构模型</label>
+<article v-for="a in assigned" :key="a.id">
+<strong>{{a.focus}}</strong> · {{a.title}}
+<PracticeSet :base="insight" :assigned="a.id" :api="api" topic="" :days="0" @finished="emit('practiced')" @closed="assigned=assigned.filter(x=>x.id!==a.id)"/>
+</article>
 <div v-if="role==='teacher'" class="segments" aria-label="批改状态">
 <button v-for="s in ['全部','待复核','待公布','已公布','未交']" :key="s" :aria-pressed="stage===s" @click="stage=s">{{s}}</button></div>
 <p v-if="!filteredRows.length" class="empty">{{rows.length?'没有符合条件的作业':'本班暂无成绩记录'}}</p>
@@ -117,6 +167,10 @@ defineExpose({rows})
 <button v-if="rights.includes('publish')" @click="run(()=>visibility(r))">{{r.show_keys?'撤回答案':'公布答案'}}</button></div>
 <div class="bar record"><span class="studentName">{{r.name}} <small v-if="role!=='teacher'"> · {{r.title}}</small></span>
 <template v-if="role==='teacher'"><span>{{!r.submitted?'未交':!r.version?'待复核':r.total+' 分 · '+(r.released?'已公布':'待公布')}}</span>
+<template v-if="r.released&&rights.includes('publish')">
+<small v-if="r.tailored==='已发放'">专项已发放</small>
+<button v-else :class="{primary:r.tailored}" @click="run(()=>generate(r))">{{r.tailored?'审核专项练习':'小禾出题'}}</button>
+</template>
 <button v-if="r.submitted" @click="run(()=>review(r))">{{r.version?'查看记录':'批改'}}</button>
 <button v-if="r.version&&!r.released&&rights.includes('record')" @click="run(()=>release(r))">公布成绩</button></template>
 <strong v-else>{{r.total}} / {{r.maximum}} 分</strong></div>
@@ -153,6 +207,11 @@ defineExpose({rows})
 </section>
 </template>
 <style scoped>
+.choice,.choice label{display:flex;align-items:center;gap:10px;margin:6px 0}
+.choice input:not([type=radio]){flex:1;min-width:0}
+.choice input[type=radio],.notebook input{width:20px;height:20px;accent-color:var(--brand)}
+.editor :invalid{border-color:#bf433b}
+[role=alert]{color:#ad342c}
 .notebook{display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:var(--tint);padding:14px;border-radius:14px}
 .notebook select{width:auto;max-width:100%;margin:0}
 .notebook [aria-pressed=true]{background:var(--brand);color:white}

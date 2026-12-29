@@ -6,7 +6,7 @@ type Metric={name:string,skill:string,rate:number|null,n:number,status:string}
 type Point=Metric & {id:string,missed:number,affected:number,guidance:string,practice?:{rounds:number,attempted:number,passed:number,learners:number}}
 type Entry={title:string,category:string,opens:string,assigned:number,submitted:number,graded:number,average:number|null,correct?:(number|null)[]}
 type Report={name:string,room:string,period:string,scope:string,completion:number|null,accuracy:number|null,average:number|null,submitted:number,assigned:number,graded:number,skills:Metric[],errors:number,untagged:number,topics:Point[],trend:Entry[],tip:string,lessons:{lesson:string,unit:string,book:string,title:string,completed:string|null}[]}
-type Catalog={topics:{name:string,skill:string,id:string,mine:boolean,archived:boolean}[],papers:{id:string,title:string,questions:{stem:string}[]}[],tags:{paper:string,position:number,topic:string}[]}
+type Catalog={topics:{name:string,skill:string,id:string,mine:boolean,archived:boolean}[],papers:{id:string,title:string,published:string|null,questions:{stem:string}[]}[],tags:{paper:string,position:number,topic:string}[]}
 const props=defineProps<{room:string,role:string,uid:string,members:{member?:string,name:string,role:string}[],rights:string[],epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
 const base='classes/'+props.room+'/insights'
 const teacher=props.role==='teacher'
@@ -47,6 +47,12 @@ async function refreshTags(){
  catalog.value=c
  if(!active.value){paper.value=c.papers[0]?.id??'';position.value=0}
  syncTags()
+}
+async function recognize(){
+ if(!confirm('确认题面已脱敏？将未标注的题干与选项发送至机构模型，已有标签保留。'))return
+ const r=await props.api(base+'/recognize/'+paper.value,{})
+ await refreshTags();await load()
+ msg.value='已标注 '+r.count+' 题，剩余 '+r.remaining+' 题。请核对标签。'
 }
 async function newTopic(){
  await props.api(base+'/topics',{name:name.value,skill:skill.value})
@@ -142,6 +148,7 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 <button :disabled="!name" @click="run(newTopic)">添加知识点</button></div>
 <p>先保存作业，再选择题目并勾选标签。调整标签会重新统计历史成绩，不改变分数。</p>
 <select aria-label="作业" v-model="paper" @change="position=0;syncTags()"><option v-for="p in catalog.papers" :value="p.id">{{p.title}} · {{p.id.slice(0,5)}}</option></select>
+<button v-if="active?.published" @click="run(recognize)">小禾 AI · 补齐未标注题目</button>
 <select aria-label="题号" v-model="position" @change="syncTags"><option v-for="(q,i) in active?.questions" :value="i">{{i+1}}. {{q.stem.slice(0,40)}}</option></select>
 <div v-for="t in catalog.topics" class="topic">
 <label><input type="checkbox" :disabled="!paper||(t.archived&&!selected.includes(t.id))" v-model="selected" :value="t.id">{{t.skill}} · {{t.name}}{{t.archived?'（归档）':''}}</label>

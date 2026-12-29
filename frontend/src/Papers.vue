@@ -140,6 +140,7 @@ async function task(fn:()=>Promise<void>){
  }finally{busy.value=false}
 }
 function start(){
+ identify.value=false
  specialties.value=[];topic.value=''
  resetChecks()
  id.value=crypto.randomUUID();form.value=empty();preview.value=false;error.value=info.value=''
@@ -161,6 +162,7 @@ function jump(i:number){
  nextTick(()=>document.getElementById('question-'+i)?.scrollIntoView({block:'start'}))
 }
 function open(p:Item){
+ identify.value=false
  position.value=0;sheet.value=false
  specialties.value=[];topic.value=''
  resetChecks()
@@ -212,6 +214,7 @@ async function ai(){
  resetChecks()
  form.value.questions=r.questions;dirty.value=true;info.value='模型已返回，请逐题确认。'
 }
+const identify=ref(false)
 async function save(publish=false){
  const f=form.value
  if(!validate(publish))return
@@ -220,6 +223,13 @@ async function save(publish=false){
  if(publish){
   const r=await props.api(base+'/'+id.value+'/publish',{revision:v.revision})
   f.published='yes';info.value='已发布给 '+r.count+' 名学生，答案保持隐藏。'
+  if(identify.value){
+   identify.value=false
+   try{
+    const tags=await props.api('classes/'+props.room+'/insights/recognize/'+id.value,{})
+    info.value+='小禾已标注 '+tags.count+' 题，剩余 '+tags.remaining+' 题。'
+   }catch(e){info.value+='知识点识别未完成，可在学情报告重试。'+(e as Error).message}
+  }
  }
  await list()
 }
@@ -369,6 +379,7 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 <span>已答 {{completed}} / {{form.questions.length}}</span>
 <button v-if="position+1<form.questions.length" class="green" @click="jump(position+1)">下一题</button>
 </div>
+<label v-if="teacher&&!form.published" class="line"><input style="width:auto" type="checkbox" v-model="identify">发布后自动识别知识点 · 同意发送脱敏题干和选项至机构模型</label>
 <div v-if="teacher&&!form.published"  class="line"><button @click="preview=false">返回编辑</button><button class="green" @click="publish">确认并发布</button></div>
 <div v-if="!teacher&&!frozen" class="line"><button @click="flush">保存进度</button><button v-if="!single||position+1===form.questions.length" class="green" @click="task(submit)">提交作业</button></div>
 </template>

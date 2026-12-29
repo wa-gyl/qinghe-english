@@ -1,3 +1,4 @@
+import tailored
 import tasklog
 import practice
 import io
@@ -219,10 +220,31 @@ def routes(ME,DB,manage,require,audit):
         editor(db,m,room)
         return dict(topics=query(db,'SELECT id,name,skill,archived,creator=:m AS mine FROM topics WHERE org=:o ORDER BY skill,name',
                                  o=m.org,m=m.id).all(),
-                    papers=query(db,'SELECT id,title,questions FROM papers WHERE room=:r AND owner=:m ORDER BY due DESC',
+                    papers=query(db,'SELECT id,title,questions,published FROM papers WHERE room=:r AND owner=:m ORDER BY due DESC',
                                  r=room,m=m.id).all(),
                     tags=query(db,'''SELECT t.* FROM question_topics t JOIN papers p ON p.id=t.paper
                               WHERE p.room=:r AND p.owner=:m''',r=room,m=m.id).all())
+
+    @router.post('/recognize/{paper}')
+    def recognize(room:UUID,paper:UUID,m=ME,db=DB):
+        editor(db,m,room)
+        return tailored.recognize(db,m,room,paper,require,Topic,SKILLS)
+
+    @router.get('/assigned')
+    def assigned(room:UUID,m=ME,db=DB):
+        require(m.role=='student' and query(db,'SELECT 1 FROM access WHERE room=:r AND member=:s',r=room,s=m.id).first())
+        return query(db,"""SELECT r.id,r.focus,p.title FROM practice_runs r JOIN tailored_sets d ON d.run=r.id
+            JOIN papers p ON p.id=d.paper WHERE r.room=:r AND r.student=:s AND r.finished IS NULL
+            ORDER BY r.created DESC""",r=room,s=m.id).all()
+
+    @router.post('/assigned/{key}')
+    def begin(room:UUID,key:UUID,m=ME,db=DB):
+        practice.authorize(db,m,room,require)
+        row=query(db,"""SELECT r.focus,r.items FROM practice_runs r JOIN tailored_sets d ON d.run=r.id
+            WHERE r.id=:k AND r.room=:r AND r.student=:s AND r.finished IS NULL""",r=room,s=m.id,k=key).first()
+        require(row)
+        return dict(id=key,focus=row.focus,source='小禾出题 · 教师已审核',
+                    items=[dict(stem=x['stem'],options=x['options']) for x in row['items']])
 
     @router.post('/topics')
     def add(room:UUID,body:Topic,m=ME,db=DB):

@@ -1,3 +1,4 @@
+import tailored
 import tasklog
 import base64
 import io
@@ -96,7 +97,9 @@ def routes(ME, DB, manage, require, audit):
         if m.role=='teacher':
             manage(db,m,room,'grade')
             return query(db,'''SELECT p.id,p.title,p.show_keys,a.student,u.name,a.submitted,
-                g.total,g.version,g.released FROM papers p JOIN attempts a ON a.paper=p.id
+                g.total,g.version,g.released,
+                (SELECT CASE WHEN run IS NULL THEN '待审核' ELSE '已发放' END FROM tailored_sets
+                 WHERE paper=p.id AND student=a.student AND version=g.version) AS tailored FROM papers p JOIN attempts a ON a.paper=p.id
                 JOIN access x ON x.member=a.student AND x.room=p.room
                 JOIN members s ON s.id=a.student JOIN users u ON u.id=s.account
                 LEFT JOIN LATERAL (SELECT total,version,released FROM marks WHERE paper=p.id
@@ -229,4 +232,5 @@ def routes(ME, DB, manage, require, audit):
             raise HTTPException(409,'仅能公布最新确认版本')
         audit(db,m,'release',f'{paper}/{student}/{version}')
         return row
+    tailored.install(router,ME,DB,teacher,attempt,manage,require,audit)
     return router
