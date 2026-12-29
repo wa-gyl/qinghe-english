@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import FoxBuddy from './FoxBuddy.vue'
 import {computed,onUnmounted,ref,watch} from 'vue'
 import {ArrowRight,BookOpen,CalendarDays,CheckCircle2,ChevronRight,ClipboardCheck,FileText,GraduationCap,Layers,MessageCircle,NotebookPen,Play,Plus,UserRound} from 'lucide-vue-next'
 type Person={name:string,role:string}
 type Paper={id:string,title:string,due:string,submitted:string,published:string,category:string}
 type Deck={id:string,filename:string,position:number|null}
 const p=defineProps<{
- junior:boolean,me:Person & {people:Person[],rooms:unknown[]},room?:{id:string,name:string,permissions?:string[]},members:Person[],
+ me:Person & {people:Person[],rooms:unknown[]},room?:{id:string,name:string,permissions?:string[]},members:Person[],
  items?:Paper[],rows?:{id:string,submitted:string,version:number}[],epoch:number,api:(url:string)=>Promise<any>,
  messages?:number,leaves?:number,reviews?:number,applications?:Record<string,string>[],
  overview?:{id:string,name:string,teachers:string,lessons:number,taught:number,unit:string}[],
@@ -81,14 +80,12 @@ function due(s:string){return new Date(s).toLocaleString('zh-CN',{month:'numeric
  <button class="cta" @click="emit('visit','office')">{{teacher?'申请任教':student?'申请入班':'申请绑定'}}<ArrowRight/></button>
 </div>
 <template v-else-if="teacher||student">
- <div :class="teacher?'workbench':junior?'kids':'teen'">
+ <div :class="teacher?'workbench':'learner'">
   <div v-if="publish||student" class="cover">
-   <div v-if="junior&&student" class="fox" role="img" aria-label="小禾戴着耳机读英语书"></div>
    <div class="copy">
-    <FoxBuddy v-if="student&&junior" class="hello"/>
-    <strong v-else>{{teacher?'最近课件':'AI 英语课堂'}}</strong>
+    <strong>{{teacher?'最近课件':'AI 英语课堂'}}</strong>
     <h1>{{deck?.filename.replace(/\.pptx?$/i,'')|| (deckError?'查看课件列表':room.name)}}</h1>
-    <button class="cta" @click="emit('action','lesson',deck?.id||'')">{{teacher?'打开课件':!deck?'进入课堂':junior?'开始跟读':deck.position!=null?'继续学习':'开始学习'}}<Play v-if="student&&junior" fill="currentColor"/><ArrowRight v-else/></button>
+    <button class="cta" @click="emit('action','lesson',deck?.id||'')">{{teacher?'打开课件':!deck?'进入课堂':deck.position!=null?'继续学习':'开始学习'}}<Play v-if="student" fill="currentColor"/><ArrowRight v-else/></button>
    </div>
   </div>
   <template v-if="teacher">
@@ -115,15 +112,17 @@ function due(s:string){return new Date(s).toLocaleString('zh-CN',{month:'numeric
    </div>
   </template>
   <div v-else class="panel study">
-   <h2>{{junior?'我的学习':'学习任务'}}<span>{{done}} / {{tasks.length}}</span></h2>
+   <h2>作业进度<span>{{done}} / {{tasks.length}}</span></h2>
    <progress v-if="tasks.length" :max="tasks.length" :value="done" aria-label="作业完成进度"/>
    <p v-else>暂无待完成的作业，可以去课堂听一听。</p>
-   <button class="line" v-for="t in tasks.slice(0,5)" :key="t.id" @click="emit('action','papers',t.id)">
+   <h3 v-if="tasks.length">{{done===tasks.length?'已完成':'优先完成'}}</h3>
+   <button class="line" v-for="t in tasks.slice(0,done===tasks.length?5:Math.min(5,tasks.length-done))" :key="t.id" @click="emit('action','papers',t.id)">
     <CheckCircle2 v-if="t.submitted"/><NotebookPen v-else/><strong>{{t.title}}<small>{{t.category}} · {{due(t.due)}} 截止</small></strong>
     <em>{{t.submitted?'已提交':'去完成'}}</em>
    </button>
-   <button v-if="items.length>5||tasks.length<items.length" @click="emit('visit','papers')">全部作业 <ChevronRight/></button>
+   <button v-if="items.length" @click="emit('visit','papers')">全部作业 <ChevronRight/></button>
   </div>
+  <button v-if="student&&members.length" class="panel line" @click="emit('visit','inbox')"><MessageCircle/>问老师<strong>{{messages?messages+' 条新消息':'查看对话'}}</strong><ChevronRight/></button>
  </div>
 </template>
 <template v-else-if="report">
@@ -177,7 +176,7 @@ progress{width:100%;min-width:0;height:9px;appearance:none;border-radius:10px;bo
 progress::-webkit-progress-bar{background:#e5efea;border-radius:10px}
 progress::-webkit-progress-value{background:linear-gradient(90deg,#0a874c,#41b567);border-radius:10px;transition:width .35s ease}
 .meter progress{flex:1}
-.workbench,.family,.kids,.teen{display:grid;gap:20px}
+.workbench,.family,.learner{display:grid;gap:20px}
 .workbench{grid-template-columns:minmax(0,1.85fr) minmax(300px,1fr)}
 .cover{background:linear-gradient(90deg,#e3f5ffbd,transparent 70%),url(/campus.webp) right center/cover;display:flex;align-items:center;min-height:clamp(260px,22vw,360px);padding:4%;overflow:hidden}
 .copy{width:74%}
@@ -196,21 +195,8 @@ h1{font-size:clamp(27px,3vw,43px);line-height:1.17;margin:20px 0 26px;letter-spa
 .line>svg:last-child{margin-left:auto;color:#657a72}
 .drafts .cta{width:100%;margin-top:auto}
 .drafts .line+.cta{margin-top:16px}
-.teen{--accent:#164cc4;--soft:#edf4ff}
-.teen .cover{background-image:linear-gradient(90deg,#d9efffc9,transparent 80%),url(/roof.webp);background-position:center}
-.teen h1{font:700 clamp(32px,4vw,56px)/1.16 Georgia,serif}
 .study>progress{margin-bottom:14px;height:12px}
 .study .line{font-size:18px}
-.kids{grid-template-columns:minmax(0,1fr) minmax(0,1fr);background:#fffdf6;border-radius:24px;overflow:hidden}
-.kids .cover{display:block;padding:0;background:transparent;border:0;box-shadow:none}
-.fox{background:url(/meadow.webp) center 53%/cover;aspect-ratio:1.35}
-.kids .copy{position:relative;background:#fffdf6;width:100%;border-radius:40px 40px 0 0;padding:20px;margin-top:-32px}
-.kids .hello{min-height:52px}
-.hello :deep(button){width:60px}
-.hello :deep(span:empty)::after{content:'点点小禾，打个招呼';font-size:14px;color:#33624c}
-.kids h1{font-size:24px;margin:10px 0 18px}
-.kids .cta{width:100%;border-radius:30px;box-shadow:0 4px 0 #075932;font-size:20px}
-.kids .study{align-self:center;margin:16px}
 .family{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .familyTop{grid-column:1/-1;display:flex;flex-direction:column;align-items:start;min-height:180px;background:url(/hills.webp) center 60%/cover;color:#153e29}
 .familyTop:hover{background:url(/hills.webp) center 60%/cover}
@@ -228,7 +214,7 @@ h1{font-size:clamp(27px,3vw,43px);line-height:1.17;margin:20px 0 26px;letter-spa
  .todo .line{padding:8px 0}
 }
 @media(max-width:760px){
- .dashboard,.workbench,.family,.kids,.teen{grid-template-columns:minmax(0,1fr);gap:14px}
+ .dashboard,.workbench,.family,.learner{grid-template-columns:minmax(0,1fr);gap:14px}
  .dashboard{font-size:15px}
  .trend{grid-column:auto;grid-row:auto}
  .familyTop{min-height:145px}
@@ -240,17 +226,10 @@ h1{font-size:clamp(27px,3vw,43px);line-height:1.17;margin:20px 0 26px;letter-spa
  .classes>:nth-child(2){display:none}
  .classes.legend{padding-left:4px}
  .cover{min-height:220px;background-position:76% center;padding:20px}
- .teen .cover{background-position:67% center}
  .copy{width:80%;text-shadow:0 1px 6px #ffffffb0}
  .copy h1{margin:12px 0 20px}
  .line{gap:9px}
  .study .line{font-size:16px}
- .kids{gap:0}
- .kids .study{border:0;background:transparent;padding:0 20px 14px;box-shadow:none;margin:0}
- .fox{aspect-ratio:1.18;max-height:390px}
- .kids .copy{padding-bottom:24px}
- .kids h2{margin-bottom:4px}
- .kids .study>progress{margin-bottom:6px}
  .summary div{margin:12px 0}
  .summary strong{font-size:26px}
  .activity{gap:6px}

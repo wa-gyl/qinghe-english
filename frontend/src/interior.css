@@ -1,13 +1,8 @@
 /* Role palettes and compact page headers */
 .inside{--ink:#17382e;--brand:#08734d;--tint:#e7f7ef;--wash:#f5faf7;--art:url(/hills.webp);--edge:#dce9e3;color:var(--ink)}
 .inside.teacher{--art:url(/campus.webp);--wash:#f4f9fa}
-.inside.student:not(.young){--brand:#1f50bf;--tint:#eaf0ff;--ink:#152d51;--wash:#f6f8ff;--edge:#dee6f6;--art:url(/roof.webp)}
-.inside.young{--art:url(/meadow.webp);--wash:#fffbef;--tint:#e5f6d9;--brand:#116739}
-body:has(.inside.student:not(.young)){background:#f5f8ff}
-body:has(.inside.young){background:#fffaf0}
 .inside .toolbar{border-radius:17px;min-height:96px;padding:16px 24px;isolation:isolate;position:relative;overflow:hidden;background:#f0f8f4;border:1px solid var(--edge)}
 .inside .toolbar:before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#fafdfc 5%,#fafdfcb5 33%,transparent 85%),var(--art) right 64%/cover}
-.inside.young .toolbar:before{background:linear-gradient(90deg,#fffbef 15%,transparent 70%),var(--art) 60% 49%/200px auto no-repeat}
 .inside .toolbar b{font-size:clamp(20px,2vw,27px);color:var(--ink);text-shadow:0 1px 6px white}
 .inside .toolbar b svg{color:var(--brand);width:26px}
 .inside .toolbar :is(select,button){box-shadow:0 2px 10px #102e4012;color:var(--ink);border:1px solid #ffffffb3}
@@ -137,6 +132,61 @@ body:has(.inside.young){background:#fffaf0}
  .inside .papers .row{gap:5px}
  .inside .papers .row em{padding:6px;font-size:13px}
  .inside .grading p[role=status],.inside .office div[role=status]{position:static}
- .inside.young .toolbar:before{background-position:center,45% 49%;opacity:.35}
  .inside .tasks .history button{padding:10px}
+}
+
+/* Student workspace */
+body:has(.workspace.student){background:linear-gradient(#eafbf5,#f6faf9) fixed}
+body:has(.workspace.student) header select{width:auto;max-width:34vw;margin:0;height:42px;padding:6px 9px}
+.workspace.student{--ink:#132840;--brand:#087d5e;--tint:#e1f8ef;--wash:#f4fbf8;color:var(--ink)}
+.student .rail button[aria-current],.student .segments button[aria-pressed=true]{background:var(--brand);color:white}
+.workspace.student .toolbar{--pos:0 0;--sky:#aee9fa;display:flex;flex-wrap:nowrap;min-height:clamp(116px,16vw,158px);border:0;border-radius:20px;position:relative;overflow:hidden;padding:16px 5%;background:linear-gradient(120deg,#ffffff80,transparent),var(--sky)}
+.student[data-page=papers] .toolbar{--pos:50% 0;--sky:#ffdfb9}
+.student[data-page=lesson] .toolbar{--pos:100% 0;--sky:#abe0ff}
+.student:is([data-page=grading],[data-page=insight]) .toolbar{--pos:0 100%;--sky:#ded1ff}
+.student[data-page=inbox] .toolbar{--pos:50% 100%;--sky:#a8ebfa}
+.student:is([data-page=office],[data-page=roster]) .toolbar{--pos:100% 100%;--sky:#bff5d9}
+.workspace.student .toolbar:not(:has(.hello)):before,.student .toolbar .hello button{content:'';position:absolute;inset:50% 8% auto auto;transform:translateY(-50%);width:min(43%,192px);aspect-ratio:1;z-index:0;background:url(/learning.webp) var(--pos)/300% 200% no-repeat;padding:0}
+.workspace.student .toolbar b{width:49%;font-size:clamp(21px,4.8vw,34px);line-height:1.3;text-shadow:none}
+.student .toolbar>button{position:absolute;top:6px;right:6px;padding:8px;min-height:40px;background:#ffffffa1}
+.student .toolbar .hello button svg{opacity:0}
+.student .toolbar .hello.wave button{background:none}
+.student .toolbar .hello.wave svg{opacity:1}
+.student .toolbar .hello span{position:absolute;left:5%;width:48%;bottom:8px;padding:5px 7px;line-height:1.35;font-size:13px;color:#165361}
+.student .toolbar:has(.wave) b{transform:translateY(-22px)}
+.student .profileActions{display:flex;gap:10px;margin-bottom:14px}
+.student .learner .cover{min-height:0;background:white;padding:20px}
+.student .learner .copy{width:100%}
+.student .learner h1{font-size:22px;margin:12px 0}
+.student .learner .study{grid-row:1}
+.student .learner .line em,.student .papers .row em:not(.muted){border-radius:12px;background:var(--brand);color:white;padding:9px 12px;font-style:normal}
+.student .papers:has(.segments){background:none;border:none;padding:0;box-shadow:none}
+.student .papers:has(.segments)>.line{display:none}
+.student .papers .segments{width:100%;background:white;flex-wrap:nowrap}
+.student .papers .segments button{flex:1;min-height:44px;padding:6px 0;font-size:clamp(13px,3.6vw,16px)}
+.student .papers .row{background:white;border-radius:16px;padding:18px 14px;margin:12px 0;border:1px solid var(--edge)}
+.student .papers .row small{margin-top:7px;line-height:1.6}
+.student .papers .row>svg:first-child{display:block;background:#fff0d8;color:#ad5b17}
+.student .papers .row>svg:last-child{display:none}
+.student[data-page=lesson]:has(.lesson .slide) .toolbar,.student[data-page=papers]:has(.papers fieldset) .toolbar{display:none}
+.student .lesson .practice button:first-of-type{background:var(--brand);color:white;min-height:50px;border-radius:25px;padding-inline:20px}
+.student .lesson aside .buddy button{width:96px}
+.student .lesson .slide pre{font-family:system-ui,sans-serif}
+@media(min-width:760px){
+ .student .learner{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);align-items:start}
+ .student .learner .study{grid-row:1/3}
+ .student .lesson .columns{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:16px}
+ .student .lesson .slide{min-height:280px}
+}
+@media(min-width:951px){
+ .student .rail{width:144px}
+ .student .rail button{flex-direction:column;gap:6px}
+ .workspace.student{width:min(calc(100% - 192px),1190px);margin-left:calc(168px + max(0px,(100% - 1382px)/2))}
+}
+@media(max-width:759px){
+ .workspace.student .toolbar:not(:has(.hello)):before,.student .toolbar .hello button{right:9%;width:min(41%,145px)}
+ .student .lesson .columns{grid-template-columns:minmax(0,1fr)}
+ .student .papers .row{gap:8px;padding:14px 10px}
+ .student .papers .row em{font-size:13px}
+ .student .learner .study .line{font-size:16px}
 }

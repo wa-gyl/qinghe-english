@@ -201,15 +201,15 @@ async function ask(text=question.value){
 <p v-if="!choices.length">未检测到该口音的设备声线，可安装语音包后重试。</p>
 <div class="line"><button :disabled="recording||!idx" @click="run(()=>turn(idx-1))"><ChevronLeft/>上一页</button>
 <button :disabled="recording||idx+1===deck.pages.length" @click="run(()=>turn(idx+1))">下一页<ChevronRight/></button></div>
+<ReadCheck v-if="!recording&&!speaking" :key="idx+accent" :text="page.text" :accent="accent"/>
+</div>
+<aside><div class="line"><FoxBuddy :mode="recording?'listen':asking?'think':speaking&&!paused?'talk':'idle'"/><b>小禾老师</b><small>{{status}}</small></div>
 <div class="practice"><strong>跟读练习</strong><p>限 60 秒，录音仅本页试听，不发送给模型。翻页或离开会清除录音。</p>
 <button v-if="!recording" @click="run(record)"><Mic/>{{clip?'重新录制':'开始录音'}}</button>
 <button v-else @click="stopRecord">停止录音</button>
 <audio v-if="clip&&!recording" :src="clip" controls/>
 <button :disabled="recording||speaking" @click="run(()=>ask('请根据本页课文给我一个跟读练习方法'))">小禾口语陪练</button>
 </div>
-<ReadCheck v-if="!recording&&!speaking" :key="idx+accent" :text="page.text" :accent="accent"/>
-</div>
-<aside><div class="line"><FoxBuddy :mode="recording?'listen':asking?'think':speaking&&!paused?'talk':'idle'"/><b>小禾老师</b><small>{{status}}</small></div>
 <p class="script">{{page.script||'听一遍，再试着自己读一遍吧。'}}</p>
 <button v-if="page.script" :disabled="recording" @click="speak(true)">听讲解</button>
 <label>提问小禾<textarea v-model="question" maxlength="400" placeholder="怎样判断句子的时态？"/></label>

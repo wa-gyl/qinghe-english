@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FoxBuddy from './FoxBuddy.vue'
 import type {Option} from './CourseSkills.vue'
 import Studio from './Studio.vue'
 import Dashboard from "./Dashboard.vue"
@@ -10,8 +11,8 @@ import Insights from "./Insights.vue"
 import Grading from "./Grading.vue"
 import Papers from "./Papers.vue"
 import Office from './Office.vue'
-import {ref,computed,watch,nextTick} from 'vue'
-import {Bell,RefreshCw,House,Users,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sparkles,Menu,ClipboardCheck,BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Eye,EyeOff} from 'lucide-vue-next'
+import {ref,computed,nextTick} from 'vue'
+import {Headphones,Bell,RefreshCw,House,Users,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sparkles,Menu,ClipboardCheck,BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Eye,EyeOff} from 'lucide-vue-next'
 type Person={id:string,name:string,role:string,login?:string,member?:string,permissions?:string[]}
 type Me=Person & {specialties:Option[],institution:string,people:Person[],rooms:Person[]}
 const roles:Record<string,string>={admin:'管理员',teacher:'教师',student:'学生',parent:'家长'}
@@ -23,13 +24,8 @@ const inbox=ref<InstanceType<typeof Messages>>()
 const office=ref<InstanceType<typeof Office>>()
 const report=ref<InstanceType<typeof Insights>>()
 const current=computed(()=>me.value?.rooms.find(x=>x.id===room.value))
-const page=ref('home'),junior=ref(false)
+const page=ref('home')
 const classroom=computed(()=>page.value==='lesson')
-watch(()=>me.value?.id,id=>junior.value=localStorage.getItem('junior-'+id)==='true')
-function switchAge(){
- junior.value=!junior.value
- localStorage.setItem('junior-'+me.value?.id,String(junior.value))
-}
 const links=computed(()=>{
  const role=me.value?.role,student=role==='student',staff=role==='teacher'
  const publish=current.value?.permissions?.includes('publish'),grade=current.value?.permissions?.includes('grade')
@@ -49,13 +45,14 @@ const links=computed(()=>{
   if(room.value){
    if(staff&&publish)add('lesson','课件与讲稿',BookOpen)
    if(student||publish)add('papers',student?'作业':'作业管理',NotebookPen)
-   if(student)add('lesson','AI 课堂',BookOpen)
+   if(student)add('lesson','AI 课堂',Headphones)
    if(!staff||grade)add('grading',staff?'批改作业':'成绩明细',ClipboardCheck)
    if(!staff||grade||publish)add('insight','学情报告',ChartNoAxesCombined)
-   if(members.value.length)add('inbox',staff?'问答与审批':student?'问老师':'请假',MessagesSquare)
+   if(!student&&members.value.length)add('inbox',staff?'问答与审批':'请假',MessagesSquare)
   }
-  add('office',staff?'教材与教务':student?'入班与进度':'绑定与进度',School)
+  add('office',staff?'教材与教务':student?'我的班级':'绑定与进度',School)
   if(room.value)add('roster','班级成员',Users)
+  if(student&&room.value&&members.value.length)add('inbox','问老师',MessagesSquare)
   if(staff)add('ai','AI 中心',Sparkles)
  }
  return list
@@ -66,14 +63,19 @@ const groups=computed(()=>{
   {label:'账号管理',ids:['accounts','enroll','operations']},
   {label:'班级管理',ids:['settings','roster']}]
  if(me.value?.role==='teacher')return []
+ if(me.value?.role==='student')return [
+  {label:'学情',ids:['grading','insight']},
+  {label:'我的',ids:['office','roster','inbox']}]
  return [
   {label:'成绩与学情',ids:['grading','insight']},
-  {label:me.value?.role==='student'?'我的班级':'孩子与班级',ids:['office','roster']}]
+  {label:'孩子与班级',ids:['office','roster']}]
 })
 const activeGroup=computed(()=>groups.value.find(g=>g.ids.includes(page.value)))
 const primary=computed(()=>links.value.flatMap(x=>{
  const group=groups.value.find(g=>g.ids.includes(x.id))
  if(!group)return [x]
+ if(me.value?.role==='student'&&x.id===group.ids[0])
+  return [{...x,label:group.label,icon:x.id==='office'?UserRound:ChartNoAxesCombined}]
  return group.ids[0]===x.id?[{...x,label:group.label}]:[]
 }))
 const active=computed(()=>activeGroup.value?.ids[0]??page.value)
@@ -165,8 +167,9 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 </script>
 <template>
 <header><b><img src="/sprout.svg" width="36" height="36" alt=""> 青禾英语</b><span v-if="!me">教学空间</span><div v-else>
+<select v-if="!change&&me.role==='student'&&room" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
 <button v-if="!change&&(admin||inbox)" class="bell" :aria-label="admin?'归属审批':'消息'" @click="visit(admin?'reviews':'inbox')"><Bell/><span v-if="admin?office?.reviews:inbox?.count">{{admin?office?.reviews:inbox?.count}}</span></button>
-<button @click="if(canLeave()){change=!change;msg='';password=newPass=''}" :disabled="busy"><KeyRound/>{{change?'返回':'改密'}}</button><button :disabled="busy" @click="canLeave()&&run(async()=>{await api('auth/logout',{});clear();login=''})"><LogOut/>退出</button></div></header>
+<template v-if="me.role!=='student'||change"><button @click="if(canLeave()){change=!change;msg='';password=newPass=''}" :disabled="busy"><KeyRound/>{{change?'返回':'改密'}}</button><button :disabled="busy" @click="canLeave()&&run(async()=>{await api('auth/logout',{});clear();login=''})"><LogOut/>退出</button></template></div></header>
 <main v-if="!me||change" class="welcome">
 <section class="art"><small>QINGHE  /  ENGLISH</small><h1>每天，学一点英语。</h1><p>Every day is a new page.</p><div class="sun"></div><div class="hill"></div><div class="hill front"></div><BookOpen class="book"/></section>
 <form @submit.prevent="run(change?update:enter)">
@@ -176,17 +179,18 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <label v-if="change||resetting">新密码<div><input type="password" autocomplete="new-password" required minlength="10" v-model="newPass" placeholder="至少 10 个字符"></div></label>
 <button class="primary" :disabled="busy">{{busy?'请稍候':resetting?'改密并登录':change?'确认修改':'登录'}}<ArrowRight/></button>
 <button type="button" v-if="resetting" @click="clear();msg=''">返回登录</button><p v-else-if="!change">忘记密码？请联系机构管理员。</p></form></main>
-<main v-else class="workspace" :class="[me.role,{inside:page!=='home',young:junior&&me.role==='student'}]">
+<main v-else class="workspace" :data-page="page" :class="[me.role,{inside:page!=='home'}]">
 <nav class="rail" :class="{compact:overflow.length}" aria-label="主导航">
 <button v-for="x in primary" :key="x.id" :aria-current="active===x.id?'page':undefined" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button>
 <button v-if="overflow.length" class="more" :aria-current="page==='more'||overflow.some(x=>x.id===active)?'page':undefined" @click="visit('more')"><Menu/>更多</button>
 </nav>
 <div class="toolbar">
-<b v-if="page==='home'">{{admin?'机构概览':me.role==='parent'?'孩子的学习':me.name+'，你好！'}}</b>
+<b v-if="me.role==='student'">{{page==='home'?'Hi，'+me.name+'！':page==='papers'?'我的作业':active==='grading'?'成绩与学情':page==='office'?'我的班级':links.find(x=>x.id===page)?.label}}</b>
+<b v-else-if="page==='home'">{{admin?'机构概览':me.role==='parent'?'孩子的学习':me.name+'，你好！'}}</b>
 <b v-else><component :is="primary.find(x=>x.id===active)?.icon||Menu"/>{{primary.find(x=>x.id===active)?.label||'更多'}}</b>
-<button v-if="me.role==='student'&&page==='home'" class="age" @click="switchAge" aria-label="切换儿童版和青少年版">{{junior?'儿童版':'青少年版'}} ⇄</button>
-<select v-if="room&&(!admin||['operations','settings','roster','progress','ai'].includes(page))" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
+<select v-if="me.role!=='student'&&room&&(!admin||['operations','settings','roster','progress','ai'].includes(page))" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
 <button class="aiLink" v-if="me.role==='teacher'&&['papers','insight','grading'].includes(page)" @click="visit('ai')"><Sparkles/>AI 中心</button>
+<FoxBuddy v-if="me.role==='student'&&page==='home'" class="hello"/>
 <button aria-label="刷新" title="刷新" :disabled="busy" @click="canLeave()&&run(refresh)"><RefreshCw/></button>
 </div>
 <div v-if="page==='more'" class="shortcuts"><button v-for="x in overflow" :key="x.id" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button></div>
@@ -194,7 +198,8 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <nav v-if="activeGroup" class="subnav" :aria-label="activeGroup.label">
 <button v-for="x in links.filter(x=>activeGroup?.ids.includes(x.id))" :key="x.id" :aria-current="page===x.id?'page':undefined" @click="visit(x.id)">{{x.label}}</button>
 </nav>
-<Dashboard v-if="page==='home'" :junior="junior" @visit="visit" @action="homeAction" :api="api" :epoch="epoch" :overview="office?.overview" :applications="office?.applications" :leaves="inbox?.leaves" :key="me.id+room" :me="me" :room="current" :members="members"
+<div class="profileActions" v-if="me.role==='student'&&page==='office'"><button @click="if(canLeave()){change=!change;msg='';password=newPass=''}" :disabled="busy"><KeyRound/>{{change?'返回':'改密'}}</button><button :disabled="busy" @click="canLeave()&&run(async()=>{await api('auth/logout',{});clear();login=''})"><LogOut/>退出</button></div>
+<Dashboard v-if="page==='home'" @visit="visit" @action="homeAction" :api="api" :epoch="epoch" :overview="office?.overview" :applications="office?.applications" :leaves="inbox?.leaves" :key="me.id+room" :me="me" :room="current" :members="members"
  :items="papers?.items" :rows="grading?.rows" :messages="inbox?.count" :reviews="office?.reviews"
  :report="report?.data"/>
 <TaskCenter v-if="admin&&page==='tasks'" :api="api" :epoch="epoch"/>
@@ -273,11 +278,9 @@ header b{color:#0b3829;letter-spacing:.025em}
 .bell{position:relative}
 .bell span{position:absolute;top:0;right:0;min-width:17px;border-radius:12px;color:white;background:#b13a22;font-size:11px}
 @media(max-width:370px){header b{gap:4px;font-size:16px}header b img{width:28px}}
-.student:not(.young) .rail button[aria-current]{color:#174dc3;background:#eaf1ff}
 .toolbar b{font-size:clamp(20px,2.1vw,30px);letter-spacing:-.02em}
 .toolbar select{margin:0;height:44px}
 .toolbar button{min-height:44px}
-.toolbar .age{font-size:14px;margin:0}
 .workspace button:focus-visible{outline:3px solid #2a76b7;outline-offset:2px}
 .workspace>div>section,.workspace .office>fieldset>section{border:1px solid #e1ebe6;box-shadow:0 4px 16px #18322605}
 @media(max-width:950px){
@@ -287,8 +290,6 @@ header b{color:#0b3829;letter-spacing:.025em}
  .toolbar b{font-size:18px}
 }
 @media(max-width:500px){
- .student .toolbar b{width:100%}
- .student .toolbar select{margin-left:auto;max-width:50%}
  .toolbar select{font-size:14px}
 }
 @media(prefers-reduced-motion:no-preference){
