@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CoachPanel from './CoachPanel.vue'
 import FoxBuddy from './FoxBuddy.vue'
 import CourseSkills,{type Option} from './CourseSkills.vue'
 import {h,nextTick,computed,ref,watch,onBeforeUnmount} from 'vue'
@@ -357,6 +358,10 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 <button v-if="!frozen" @click="removePhoto(photo.id)">移除照片</button></div>
 </div>
 <textarea v-else-if="!q.options.length" placeholder="在这里输入回答" maxlength="6000" :disabled="teacher||frozen" v-model="answers[i]" @input="queue"/>
+<details class="help" v-if="!teacher&&!frozen&&['课后作业','预习作业'].includes(form.category)" :key="id+'-'+i">
+<summary>求助小禾 · 第 {{i+1}} 题</summary>
+<CoachPanel homework :skills="[]" :send="(text,_,conversation)=>api('classes/'+room+'/decks/homework/'+id+'/'+i+'/ask',{text,conversation})"/>
+</details>
 </article>
 </div></div>
 <div v-if="single" class="line">
@@ -371,6 +376,10 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 <p role="status" :class="{problem:error}" v-if="busy||error||info">{{busy?'正在处理…':error||info}}</p>
 </section></template>
 <style scoped>
+.help{margin-top:14px;background:white;border:1px solid var(--edge);border-radius:14px;padding:0 12px}
+.help summary{cursor:pointer;color:var(--brand);font-weight:650;padding:13px 0}
+.help[open]{padding-bottom:14px}
+
 progress{width:100%;height:8px;accent-color:#007e65}
 .exam{display:grid;grid-template-columns:106px minmax(0,1fr);gap:14px;align-items:start}
 .sheet{display:flex;gap:6px;flex-wrap:wrap;position:sticky;top:90px;max-height:60vh;overflow:auto;padding:3px;background:white}

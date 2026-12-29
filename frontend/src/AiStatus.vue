@@ -108,7 +108,7 @@ onMounted(()=>run('load'))
      <label class="toggle"><input type="checkbox" v-model="form.enabled">{{main?'启用本机构外部模型':'启用该独立接口'}}</label>
      <template v-if="main">
       <label class="toggle"><input type="checkbox" v-model="form.tutor" :disabled="!form.enabled">允许小禾使用 AI 讲解和学习提示</label>
-      <small>开启后，问题、当前课文及已审核的教材片段可能发送至助教、口语、向量和重排序服务。普通问题可显示经复核的讲解和追问，作业只给提示。请先确认数据授权。</small>
+      <small>开启后，问题、最近六轮对话、当前及上次讨论的课文、作业题干与已审核的教材片段可能发送至助教、口语、向量和重排序服务。普通问题可显示经复核的讲解和追问，作业只给提示。请先确认数据授权。</small>
      </template>
      <div class="actions">
       <button class="primary" :disabled="!dirty||changed">保存配置</button>

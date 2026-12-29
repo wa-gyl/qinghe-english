@@ -958,3 +958,87 @@ def test_coach_model_review(db,monkeypatch):
     assert ask()['text']==classroom.HINTS['tense']
     generated.clear()
     assert '请求失败' in ask()['reason']
+
+
+def test_coach_turns(db,monkeypatch):
+    import classroom,ai,json
+    from datetime import datetime,timezone,timedelta
+    from uuid import uuid4
+    s,t=client('student'),client('teacher')
+    base='classes/'+s.get('me').json()['rooms'][0]['id']
+    coach=base+'/decks/coach'
+    calls=[]
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    def model(system,text,config):
+        calls.append(json.loads(text))
+        return dict(strategy='tense')
+    monkeypatch.setattr(classroom,'model',model)
+    token=''
+    for n in range(8):
+        result=s.post(coach,json=dict(text='怎样判断时态' if not n else '再说一次',conversation=token)).json()
+        assert len(calls[-1]['history'])==min(n,6)
+        assert result['skill']=='语法线索'
+        token=result['conversation']
+    assert s.post(coach,json=dict(text='继续',conversation='broken')).status_code==409
+    assert s.post(coach,json=dict(text='告诉我答案',conversation=token)).json()['source']=='学习提示'
+    assert len(calls)==8
+    other=client('student2')
+    second=other.get('me').json()['rooms'][0]['id']
+    query(db,"INSERT INTO access SELECT org,id,:s,'student','{}' FROM classes WHERE id=:r",
+          s=s.get('me').json()['id'],r=second)
+    other_url=f'classes/{second}/decks/coach'
+    assert s.post(other_url,json=dict(text='继续',conversation=token)).status_code==403
+    second_token=s.post(other_url,json=dict(text='语法')).json()['conversation']
+    assert other.post(other_url,json=dict(text='继续',conversation=second_token)).status_code==403
+    paper=str(uuid4())
+    path=base+'/papers/'+paper
+    now=datetime.now(timezone.utc)
+    data=dict(title='Practice',category='课后作业',opens=now.isoformat(),due=(now+timedelta(days=1)).isoformat(),
+              questions=[dict(stem='She ___ every day.',key='SECRET'),dict(stem='SECOND')],original='private-source')
+    assert t.put(path,json=data).is_success
+    assert t.post(path+'/publish',json={'revision':1}).is_success
+    url=base+'/decks/homework/'+paper+'/0/ask'
+    body=dict(text='帮我找线索',skill='writing_coach')
+    assert s.post(url,json=dict(body,conversation=token)).status_code==403
+    for visitor in (client('student2'),t,client('parent')):
+        assert visitor.post(url,json=body).status_code==403
+    first=s.post(url,json=body).json()
+    assert first['skill']=='作业思路'
+    assert calls[-1]['current']['stem']=='She ___ every day.'
+    assert all(v not in str(calls[-1]) for v in ('SECRET','SECOND','private-source'))
+    body.update(conversation=first['conversation'],text='继续')
+    assert s.post(url.replace('/0/','/1/'),json=body).status_code==403
+    assert s.post(url,json=body).json()['text']==classroom.HINTS['time_clue']
+    assert calls[-1]['history'][0]['reply']==first['text']
+    query(db,'UPDATE attempts SET submitted=now(),receipt=gen_random_uuid() WHERE paper=:p',p=paper)
+    assert s.post(url,json=body).status_code==403
+
+
+def test_teaching_continuity(db,monkeypatch):
+    import ai, classroom, json
+    s,t=client('student'),client('teacher')
+    room=s.get('me').json()['rooms'][0]['id']
+    pages=[dict(text='Daily habits',approved=True),dict(text='Hidden',approved=False),
+           dict(text='Last week',approved=True)]
+    deck=query(db,"""INSERT INTO decks(org,room,teacher,filename,original,source,pages,published)
+        SELECT org,id,:t,'lesson.pptx','','[]',CAST(:p AS jsonb),true FROM classes WHERE id=:r RETURNING id""",
+        t=t.get('me').json()['id'],p=json.dumps(pages),r=room).one().id
+    url=f'classes/{room}/decks/{deck}/ask'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    inputs=[]
+    def model(system,text,config):
+        inputs.append(json.loads(text))
+        if '审核面向' in system:
+            return {'safe':True}
+        return dict(strategy='tense',explanation='想一想这个动作是不是经常重复。',follow_up='你找到了什么时间线索？')
+    monkeypatch.setattr(classroom,'model',model)
+    a=s.post(url,json=dict(text='讲讲时态',page=0,revision=1)).json()
+    body=dict(text='第二页和刚才有什么区别',revision=1,page=1,conversation=a['conversation'])
+    assert s.post(url,json=body).is_success
+    assert inputs[2]['current']==dict(number=2,text='Last week',previous=dict(number=1,text='Daily habits'))
+    assert inputs[2]['history'][0]['follow_up']==a['follow_up']
+    assert inputs[2]['history']==inputs[3]['history']
+    assert 'Hidden' not in str(inputs)
+    query(db,'UPDATE decks SET revision=2 WHERE id=:d',d=deck)
+    assert s.post(url,json=body).status_code==409
+    assert s.post(url,json=dict(body,revision=2)).status_code==403

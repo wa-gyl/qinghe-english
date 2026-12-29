@@ -149,12 +149,12 @@ async function record(){
   timeout=window.setTimeout(stopRecord,60000)
  }catch{stream.getTracks().forEach(t=>t.stop());throw Error('无法启动录音')}
 }
-async function ask(text:string,skill:string){
+async function ask(text:string,skill:string,conversation:string){
  const d=deck.value
  asking.value=true;status.value='思考中'
  try{
-  return d?await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text,skill})
-          :await props.api(base+'/coach',{text,skill})
+  return d?await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text,skill,conversation})
+          :await props.api(base+'/coach',{text,skill,conversation})
  }finally{asking.value=false;status.value='准备好了'}
 }
 </script>
@@ -221,7 +221,7 @@ async function ask(text:string,skill:string){
 </div>
 <p class="script">{{page.script||'听一遍，再试着自己读一遍吧。'}}</p>
 <button v-if="page.script" :disabled="recording" @click="speak(true)">听讲解</button>
-<CoachPanel ref="coach" :key="idx" :skills="skills" :send="ask" :disabled="recording||speaking"/></aside></div>
+<CoachPanel ref="coach" :key="deck.id" :page="idx+1" :skills="skills" :send="ask" :disabled="recording||speaking"/></aside></div>
 </template>
 </template>
 </fieldset>
