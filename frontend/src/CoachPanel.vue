@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref} from 'vue'
 import {Send, Sparkles} from 'lucide-vue-next'
-type Reply={source:string,text:string,skill:string,materials:number}
+type Reply={source:string,text:string,skill:string,materials:number,follow_up?:string,reason?:string,citation?:number}
 const props=defineProps<{skills:{id:string,name:string}[],disabled?:boolean,send:(text:string,skill:string)=>Promise<Reply>}>()
 const question=ref(''),skill=ref(''),reply=ref<Reply>(),error=ref(''),pending=ref(false)
 const examples=['怎样判断时态？','怎么记住单词？','如何复习错题？']
@@ -25,12 +25,14 @@ defineExpose({ask})
   <button v-for="q in examples" :key="q" @click="question=q;reply=undefined;error=''">{{q}}</button>
  </div>
  <textarea aria-label="向小禾提问" v-model="question" :disabled="pending" maxlength="400" rows="2" placeholder="说说你卡在哪一步…" @input="reply=undefined;error=''"/>
- <small>只提示学习方法，不给答案。请勿填写个人信息。</small>
+ <small>小禾讲方法，不代答。请勿填写个人信息。</small>
  <button class="green" :disabled="disabled||pending||!question.trim()" @click="ask()"><Send/>{{pending?'正在思考…':'发送问题'}}</button>
  <p v-if="error" role="alert">{{error}}</p>
  <div v-if="reply" role="status" class="answer">
   <b>{{reply.skill}}</b><p>{{reply.text}}</p>
-  <small>{{reply.source}}<template v-if="reply.materials"> · 检索到 {{reply.materials}} 段已授资料</template></small>
+  <p v-if="reply.follow_up" class="follow">{{reply.follow_up}}</p>
+  <small>{{reply.source}}<template v-if="reply.citation"> · 参考本次检索的第 {{reply.citation}} 段已授资料</template><template v-else-if="reply.materials"> · 检索到 {{reply.materials}} 段已授资料</template></small>
+  <small v-if="reply.reason" class="reason">{{reply.reason}}，这次先用本地提示。</small>
  </div>
 </div>
 </template>
@@ -46,5 +48,7 @@ defineExpose({ask})
 .coach .green{background:var(--brand);color:white;min-height:46px}
 .answer{border-radius:14px;padding:15px;background:white;border:1px solid var(--edge);line-height:1.65}
 .answer p{margin:6px 0}
+.answer .follow{background:var(--wash);padding:12px;border-radius:12px;color:var(--brand);font-weight:600}
+.answer .reason{display:block;color:#855716}
 [role=alert]{color:#ad2734;margin:0}
 </style>

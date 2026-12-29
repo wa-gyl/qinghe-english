@@ -918,3 +918,43 @@ def test_student_coach(db,monkeypatch):
     assert 'unsafe' not in r.text and 'private' not in r.text
     monkeypatch.setattr(classroom,'model',lambda *args:dict(strategy='writing'))
     assert s.post(url,json=dict(text='单词')).json()['text']==classroom.HINTS['word']
+
+
+def test_coach_model_review(db,monkeypatch):
+    import ai, classroom, json, httpx
+    a,s=client('admin'),client('student')
+    room=s.get('me').json()['rooms'][0]['id']
+    url=f'classes/{room}/decks/coach'
+    test='admin/ai/coach-test'
+    assert s.post(test).status_code==403
+    monkeypatch.delenv('TUTOR_AI',raising=False)
+    assert a.post(test).status_code==503
+    assert '授权' in s.post(url,json=dict(text='怎样判断时态')).json()['reason']
+    for k,v in dict(TUTOR_AI='1',AI_CHAT_URL='https://example.org/chat',AI_MODEL='demo',AI_KEY='fixture').items():
+        monkeypatch.setenv(k,v)
+    calls=[]
+    generated=dict(strategy='tense',explanation='习惯常常重复发生，已经结束的动作则有过去的时间范围。',
+                   follow_up='你能找出表示频率的词吗？',citation=9)
+    review={'safe':True}
+    def send(c,headers,body,timeout):
+        calls.append(body)
+        data=review if '审核面向' in body['messages'][0]['content'] else generated
+        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(data)}}]})
+    monkeypatch.setattr(ai,'send',send)
+    assert a.post(test).json()['model']=='demo'
+    assert len(calls)==2 and '语法线索' in calls[0]['messages'][0]['content']
+    def ask(text='怎样判断时态'):
+        return s.post(url,json=dict(text=text)).json()
+    result=ask()
+    assert result['text']==generated['explanation'] and result['follow_up']==generated['follow_up']
+    assert 'citation' not in result
+    assert len(calls)==4
+    assert ask('作业中的时态怎么判断')['text']==classroom.HINTS['tense']
+    assert len(calls)==5
+    review['safe']=False
+    assert ask()['text']==classroom.HINTS['tense']
+    review['safe']=True
+    generated['explanation']='正确答案是 B，请选择第二项。'
+    assert ask()['text']==classroom.HINTS['tense']
+    generated.clear()
+    assert '请求失败' in ask()['reason']

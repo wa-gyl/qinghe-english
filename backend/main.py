@@ -184,6 +184,9 @@ def ai_status(agent:str="default",m=ME,db=DB):
                default_prompt=ai.agents.get(agent,('',''))[1],prompt=c.prompt,
                active=history[0].enabled if history else True,
                override=bool(saved))
+    if agent=='default':
+        extra['coach']={k:classroom.coach_unavailable(ai.settings(db,m.org,k))
+                        for k in ('tutor','speaking')}
     return dict(ready=ready,custom=c.custom,enabled=saved.enabled if saved else c.enabled,has_key=bool(c.custom and c.key),
                 endpoint=c.endpoint if c.custom else '',model=c.model if c.custom else '',
                 vision=c.vision if c.custom else '',tutor=c.tutor,**extra)
@@ -241,6 +244,23 @@ def inherit(agent:str,m=ME,db=DB):
     query(db,'DELETE FROM ai_settings WHERE org=:o AND agent=:a',o=m.org,a=agent)
     audit(db,m,'移除独立模型',agent)
     return {'ok':True}
+
+
+@app.post(api+'/admin/ai/coach-test')
+def coach_test(agent:str='tutor',m=ME,db=DB):
+    admin(m)
+    require(agent in ('tutor','speaking'))
+    with tasklog.track(m,'test'):
+        c=ai.settings(db,m.org,agent)
+        reason=classroom.coach_unavailable(c)
+        if reason:
+            raise HTTPException(503,reason)
+        skill,text=('grammar_tutor','怎样判断时态？') if agent=='tutor' else ('pronunciation_coach','怎么练习重音？')
+        if query(db,'SELECT 1 FROM disabled_skills WHERE org=:o AND skill=:k',o=m.org,k=skill).first():
+            raise HTTPException(422,teaching.basics[skill][1]+'技能已停用')
+        tasklog.step('小禾固定示例',teaching.basics[skill][1])
+        result=classroom.hint(text,None,c,allowed=teaching.student_skills[skill][2].split(),skill=skill)
+        return dict(result,model=c.model)
 
 
 @app.post(api+'/admin/ai/test')

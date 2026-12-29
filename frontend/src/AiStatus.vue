@@ -4,7 +4,7 @@ import {ref,onMounted,computed} from 'vue'
 import {Bot} from 'lucide-vue-next'
 const props=defineProps<{api:(path:string,body?:object,method?:string)=>Promise<any>}>()
 type Version={id:number,prompt:string,enabled:boolean,created:string}
-type Settings={ready:boolean,custom:boolean,enabled:boolean,has_key:boolean,endpoint:string,model:string,vision:string,tutor:boolean,agents:Record<string,string>,active:boolean,override:boolean,prompt:string,default_prompt:string,history:Version[]}
+type Settings={coach?:Record<string,string>,ready:boolean,custom:boolean,enabled:boolean,has_key:boolean,endpoint:string,model:string,vision:string,tutor:boolean,agents:Record<string,string>,active:boolean,override:boolean,prompt:string,default_prompt:string,history:Version[]}
 const saved=ref<Settings>(),form=ref<Settings>(),key=ref(''),agent=ref('default')
 const msg=ref(''),busy=ref(false),error=ref(false),dirty=ref(false)
 const main=computed(()=>agent.value==='default'),vector=computed(()=>agent.value==='embedding')
@@ -12,11 +12,17 @@ const names=ref<Record<string,string>>({})
 const ranker=computed(()=>agent.value==='rerank')
 const service=computed(()=>vector.value||ranker.value)
 const custom=computed(()=>main.value||saved.value?.override)
-async function run(action:'load'|'save'|'test'|'inherit'|'preferences'){
+async function run(action:'load'|'save'|'test'|'inherit'|'preferences'|'tutor'|'speaking'){
  if(busy.value)return
  busy.value=true;msg.value='';error.value=false
  const suffix='?agent='+agent.value
  try{
+  if(action==='tutor'||action==='speaking'){
+   const r=await props.api('admin/ai/coach-test?agent='+action,{})
+   error.value=!r.follow_up
+   msg.value=r.model+' · '+r.source+' · '+(r.follow_up?r.text+' '+r.follow_up:r.reason||'未生成合格讲解，请检查助手提示词或任务日志。')
+   return
+  }
   if(action==='test'){
    await props.api('admin/ai/test'+suffix,{})
    msg.value=ranker.value?'重排序服务连接成功。':vector.value?'连接成功，已取得向量。':'连接成功，文本模型已返回有效 JSON。'
@@ -64,6 +70,14 @@ onMounted(()=>run('load'))
   <template v-if="form&&saved">
    <SkillLibrary v-if="!service" :key="agent" :api="api" :agent="agent"/>
    <fieldset :disabled="busy">
+    <div v-if="main&&saved.coach" class="coachTests">
+     <b>小禾学生问答</b>
+     <div v-for="key in (['tutor','speaking'] as const)" :key="key">
+      <button type="button" :disabled="dirty||!!saved.coach[key]" @click="run(key)">实测{{names[key]}}</button>
+      <small>{{saved.coach[key]||'配置就绪，尚需实测'}}</small>
+     </div>
+     <small>使用固定示例，每次最多调用两次文本模型，不读取学生资料。</small>
+    </div>
     <fieldset v-if="!main" class="prefs" :disabled="dirty">
      <label class="toggle"><input type="checkbox" v-model="form.active">启用{{names[agent]}}</label>
      <template v-if="!service">
@@ -93,8 +107,8 @@ onMounted(()=>run('load'))
      </div>
      <label class="toggle"><input type="checkbox" v-model="form.enabled">{{main?'启用本机构外部模型':'启用该独立接口'}}</label>
      <template v-if="main">
-      <label class="toggle"><input type="checkbox" v-model="form.tutor" :disabled="!form.enabled">允许 AI 为学生选择学习提示</label>
-      <small>开启后，问题、当前课文及已审核的教材片段可能发送至助教、口语、向量和重排序服务。学生只收到预设提示。请先确认数据授权。</small>
+      <label class="toggle"><input type="checkbox" v-model="form.tutor" :disabled="!form.enabled">允许小禾使用 AI 讲解和学习提示</label>
+      <small>开启后，问题、当前课文及已审核的教材片段可能发送至助教、口语、向量和重排序服务。普通问题可显示经复核的讲解和追问，作业只给提示。请先确认数据授权。</small>
      </template>
      <div class="actions">
       <button class="primary" :disabled="!dirty||changed">保存配置</button>
@@ -111,6 +125,10 @@ onMounted(()=>run('load'))
 </section>
 </template>
 <style scoped>
+.coachTests{background:var(--wash);padding:16px;border-radius:14px;margin:12px 0}
+.coachTests div{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.coachTests button{background:var(--tint);color:var(--brand)}
+
 .ai{margin:14px 0;padding:18px;overflow-wrap:anywhere}
 summary{cursor:pointer;font-weight:600;color:#006953}
 summary svg{vertical-align:middle;margin-right:5px}
