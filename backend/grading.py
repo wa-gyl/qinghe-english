@@ -116,7 +116,9 @@ def routes(ME, DB, manage, require, audit):
     @router.get('/answers')
     def answers(room:UUID,m=ME,db=DB):
         require(m.role=='student')
-        return query(db,'''SELECT p.title,p.id,p.questions,a.answers,k.answers AS keys,g.scores
+        return query(db,'''SELECT p.title,p.id,p.questions,a.answers,k.answers AS keys,g.scores,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('position',qt.position,'id',t.id,'name',t.name,'skill',t.skill)
+             ORDER BY t.name),'[]') FROM question_topics qt JOIN topics t ON qt.topic=t.id WHERE qt.paper=p.id) tags
           FROM papers p JOIN attempts a ON p.id=a.paper JOIN paper_keys k ON k.paper=p.id
           JOIN access x ON x.room=p.room AND x.member=a.student
           LEFT JOIN LATERAL (SELECT scores FROM marks WHERE paper=p.id AND student=:m

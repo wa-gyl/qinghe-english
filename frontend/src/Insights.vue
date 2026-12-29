@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import PracticeSet from './PracticeSet.vue'
 import {ref,computed,watch} from 'vue'
 import {ChartNoAxesCombined,Download} from 'lucide-vue-next'
 type Metric={name:string,skill:string,rate:number|null,n:number,status:string}
+type Point=Metric & {id:string,missed:number,affected:number,guidance:string,practice?:{rounds:number,attempted:number,passed:number,learners:number}}
 type Entry={title:string,category:string,opens:string,assigned:number,submitted:number,graded:number,average:number|null,correct?:(number|null)[]}
-type Report={name:string,room:string,period:string,scope:string,completion:number|null,accuracy:number|null,average:number|null,submitted:number,assigned:number,graded:number,skills:Metric[],topics:Metric[],trend:Entry[],tip:string,lessons:{lesson:string,unit:string,book:string,title:string,completed:string|null}[]}
+type Report={name:string,room:string,period:string,scope:string,completion:number|null,accuracy:number|null,average:number|null,submitted:number,assigned:number,graded:number,skills:Metric[],errors:number,untagged:number,topics:Point[],trend:Entry[],tip:string,lessons:{lesson:string,unit:string,book:string,title:string,completed:string|null}[]}
 type Catalog={topics:{name:string,skill:string,id:string,mine:boolean,archived:boolean}[],papers:{id:string,title:string,questions:{stem:string}[]}[],tags:{paper:string,position:number,topic:string}[]}
 const props=defineProps<{room:string,role:string,uid:string,members:{member?:string,name:string,role:string}[],rights:string[],epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
 const base='classes/'+props.room+'/insights'
@@ -14,6 +16,12 @@ const suggestion=ref(''),catalog=ref<Catalog>(),name=ref(''),skill=ref('语法')
 const skills=['词汇','语法','听力','口语','阅读','写作']
 const search=computed(()=>'?days='+days.value+(target.value?'&student='+target.value:''))
 const active=computed(()=>catalog.value?.papers.find(x=>x.id===paper.value))
+const priority=computed(()=>data.value?.topics.filter(t=>t.status==='重点复习')??[])
+async function refreshPractice(){
+ const current=data.value
+ const result=await props.api(base+search.value)
+ if(current&&current===data.value)current.topics=result.topics
+}
 const chart=computed(()=>data.value?.trend.filter(t=>t.average!==null).slice(-10)??[])
 const coords=computed(()=>chart.value.map((r,i)=>({x:chart.value.length===1?250:28+444*i/(chart.value.length-1),y:124-Number(r.average)})))
 function percent(value:number|null){return value===null?'—':value+'%'}
@@ -56,7 +64,7 @@ async function mark(id:string,done:boolean){
  await props.api(base+'/study/'+id+'?done='+done,{},'PUT')
  await load()
 }
-defineExpose({data})
+defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 </script>
 <template>
 <section class="insight" v-if="!teacher||rights.includes('grade')||rights.includes('publish')">
@@ -77,6 +85,26 @@ defineExpose({data})
 <div>平均分<b>{{data.average??'—'}}</b><small>百分制 · {{data.graded}} 份</small></div>
 <div>满分题占比<b>{{percent(data.accuracy)}}</b><small>按有效作答统计</small></div>
 </div>
+<div class="focus">
+ <b>{{teacher?(target?'个人讲评建议':'班级讲评重点'):role==='parent'?'陪孩子复习':'小禾复习建议'}}</b>
+ <p>{{data.errors}} 次失分 · {{priority.length}} 个重点复习知识点</p>
+ <p v-if="priority.length">{{teacher?'优先讲解':role==='parent'?'请孩子用自己的话讲讲':'先练一练'}}「{{priority[0].name}}」 · {{priority[0].guidance}}。</p>
+ <p v-else>{{data.errors?'先看失分题，暂不判定为薄弱点。':'本周期暂无已统计的失分题。'}}</p>
+ <small v-if="data.untagged">{{data.untagged}} 次失分尚未标注。{{teacher?'请在下方标注知识点后再分析。':'等待老师标注知识点后再分析。'}}</small>
+</div>
+<h4>知识点掌握度</h4>
+<p>按正式成绩得分率统计。少于 5 次暂不判断，低于 70% 重点复习，达到 85% 视为掌握良好。</p>
+<p v-if="!data.topics.length">还没有带知识点标签的有效成绩。</p>
+<div class="points">
+ <section v-for="t in data.topics" :key="t.id" class="point">
+  <div class="flex"><b>{{t.name}}</b><small>{{t.skill}}</small><strong :class="{weak:t.status==='重点复习'}">{{t.status}}</strong></div>
+  <div class="meter"><progress max="100" :value="t.rate??0"/><b>{{percent(t.rate)}}</b></div>
+  <small>{{t.n}} 次作答 · {{t.missed}} 次失分<template v-if="teacher&&!target"> · 涉及 {{t.affected}} 人</template></small>
+  <p v-if="t.practice">专项练习 · {{t.practice.rounds}} 组 · 答对 {{t.practice.passed}} / {{t.practice.attempted}}<template v-if="teacher&&!target"> · {{t.practice.learners}} 人参与</template></p>
+  <p v-else-if="t.missed">{{role==='parent'?'可以陪孩子一起练习。':t.guidance+'。'}}</p>
+  <PracticeSet v-if="role==='student'&&t.missed" :base="base" :topic="t.id" :api="api" :days="days" @finished="run(refreshPractice)"/>
+ </section>
+</div>
 <div class="split">
 <div><h4>成绩变化 · 最近 10 次</h4>
 <svg v-if="chart.length" viewBox="0 0 500 157" class="chart" role="img" aria-label="按作业开放顺序的百分制成绩">
@@ -91,10 +119,6 @@ defineExpose({data})
 <div><h4>六项能力 · 得分率</h4>
 <div class="metric" v-for="s in data.skills"><span>{{s.name}}</span><progress max="100" :value="s.rate??0"/><span>{{percent(s.rate)}}</span><small>{{s.n}} 次</small></div></div>
 </div>
-<h4>知识点表现</h4>
-<p v-if="!data.topics.length">还没有带知识点标签的有效成绩。</p>
-<div v-for="t in data.topics" class="topic"><strong>{{t.name}}</strong><span>{{t.skill}} · {{t.n}} 次</span><b>{{percent(t.rate)}}</b><small :class="{weak:t.status==='重点复习'}">{{t.status}}</small></div>
-<p>不足 5 次有效作答时不判断强弱。同题在同一能力中只计一次。</p>
 <div class="advice"><b>复习建议</b><p>{{data.tip}}</p>
 <button @click="run(plan)">获取练习计划</button><p v-if="suggestion">{{suggestion}}</p></div>
 <details open><summary>累计授课 {{data.lessons.length}} 课 <span v-if="target"> · 自报已学 {{data.lessons.filter(x=>x.completed).length}} 课</span></summary>
@@ -128,6 +152,15 @@ defineExpose({data})
 <p role="status" v-if="busy||msg">{{busy?'加载中…':msg}}</p>
 </section></template>
 <style scoped>
+.focus{background:linear-gradient(105deg,var(--tint),var(--wash));padding:18px;border-radius:18px;margin:18px 0}
+.focus b,.point strong{color:var(--brand)}
+.focus p,.point p{margin:8px 0;line-height:1.55}
+.points{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));align-items:start;gap:14px}
+.point{border:1px solid var(--edge);border-radius:16px;padding:15px;min-width:0}
+.point strong{margin-left:auto;font-size:14px}.point strong.weak{color:#984819}
+.meter{display:flex;align-items:center;gap:10px;margin:10px 0}
+.meter progress{min-width:0;flex:1;width:auto;height:10px;accent-color:var(--brand)}
+
 .insight{margin:18px 0;overflow-wrap:anywhere}fieldset{border:0;margin:0;padding:0;min-width:0}.flex,.topic,h3,a{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.flex,.topic{justify-content:space-between}select,input:not([type=checkbox]){min-width:0;max-width:100%;width:100%;border:1px solid #c4dcd8;border-radius:10px;padding:10px;font:inherit;margin:5px 0}.flex select{flex:1;min-width:125px}.flex input{flex:1;min-width:130px}h3{margin:0}.tiles,.split{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.tiles div,.advice{padding:18px;background:#e6f7ef;border-radius:12px;color:#12554a;font-size:14px}.tiles b{display:block;margin:8px 0;font-size:26px}.split{grid-template-columns:1fr 1fr;gap:24px}.split>div{min-width:0}.chart{width:100%;height:auto;fill:#28544c;text-anchor:middle;font:14px system-ui}.metric{display:grid;grid-template-columns:36px 1fr 56px 54px;gap:6px;align-items:center;margin:9px 0;font-size:14px}progress{accent-color:#03846d;width:100%;min-width:0}.topic{padding:12px 0;border-bottom:1px solid #e6efec;font-size:14px}.weak{color:#9b5006}details{margin:17px 0}summary{cursor:pointer;font-weight:600;padding:10px 0}a{color:#006953;font-size:14px;padding:10px;background:#f1f8f5;border-radius:10px;text-decoration:none}label{margin:0}input[type=checkbox]{accent-color:teal;margin-right:10px}button{font-size:14px}
 @media(max-width:720px){.split{grid-template-columns:1fr;gap:0}.insight{padding:13px}.tiles{gap:5px}.tiles div{padding:10px 5px;font-size:12px}.tiles b{font-size:17px}.tiles small{letter-spacing:0}.metric{grid-template-columns:34px 1fr 50px 42px}}
 </style>

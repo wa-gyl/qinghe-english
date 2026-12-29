@@ -1101,3 +1101,61 @@ def test_speech_followup(monkeypatch):
     monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:next(replies))
     assert speech.respond(cfg,'school',[],'Music')[0]=='What music do you like?'
     assert speech.respond(cfg,'school',[],'Music')[0]==speech.scenes['school'][1][1]
+
+
+def test_personal_practice(db,monkeypatch):
+    from uuid import uuid4
+    from datetime import datetime,timezone,timedelta
+    import ai
+    t,s,p,other=[client(x) for x in ['teacher','student','parent','student2']]
+    sid=s.get('me').json()['id']
+    base='classes/'+s.get('me').json()['rooms'][0]['id']
+    path=base+'/insights'
+    person=path+'?student='+sid
+    key=str(uuid4())
+    paper=base+'/papers/'+key
+    now=datetime.now(timezone.utc)-timedelta(hours=1)
+    data=dict(title='Unit',category='课后作业',opens=now.isoformat(),due=(now+timedelta(days=1)).isoformat(),
+              questions=[dict(stem='Original '+str(i),key='hidden') for i in range(6)])
+    assert t.put(paper,json=data).is_success and t.post(paper+'/publish',json=dict(revision=1)).is_success
+    tag=t.post(path+'/topics',json=dict(name='一般过去时',skill='语法')).json()['id']
+    for i in range(5):
+        assert t.put(path+'/tags/'+key+'/'+str(i),json=[tag]).is_success
+    assert s.post(paper+'/submit',json=dict(revision=0)).is_success
+    grade=base+'/grading/'+key+'/reviews/'+sid
+    assert t.put(grade,json=dict(scores=[0,1,2,3,5,0],version=0)).is_success
+    start=path+'/practice/'+tag
+    assert s.post(start).status_code==403
+    assert not p.get(person).json()['topics']
+    assert t.post(grade+'/release?version=1').is_success
+    assert s.get(base+'/grading/answers').json()==[]
+    assert t.put(base+'/grading/'+key+'/visibility?visible=true').is_success
+    assert s.get(base+'/grading/answers').json()[0]['tags'][0]['id']==tag
+    for c in (p,t,other):
+        assert c.post(start).status_code==403
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','local',True,True))
+    monkeypatch.setattr(ai,'chat',lambda *a,**kw:dict(focus='一般过去时',text='unsafe'))
+    result=s.post(start)
+    assert result.is_success, result.text
+    assert 'Original' not in result.text and 'hidden' not in result.text and 'unsafe' not in result.text
+    drill=result.json()
+    assert drill['source']=='AI 匹配' and all('key' not in item for item in drill['items'])
+    submit=path+'/practice/'+drill['id']+'/submit'
+    for visitor in (p,t,other):
+        assert visitor.post(submit,json=dict(answers=[0,1,2])).status_code==403
+    assert s.post(submit,json=dict(answers=[-1,1,2])).status_code==422
+    items=query(db,'SELECT items FROM practice_runs WHERE id=:k',k=drill['id']).one()['items']
+    answer=[x['key'] for x in items]
+    answer[0]=(answer[0]+1)%3
+    assert s.post(submit,json=dict(answers=answer)).json()['scores']==[False,True,True]
+    assert s.post(submit,json=dict(answers=answer)).status_code==409
+    assert s.post(start).json()['items'][0]['stem']==items[0]['stem']
+    for c in (t,p,s):
+        report=c.get(person).json()
+        assert report['errors']==5 and report['untagged']==1
+        topic=report['topics'][0]
+        assert topic['rate']==44 and topic['status']=='重点复习' and topic['missed']==4
+        assert topic['practice']['passed']==2 and topic['practice']['attempted']==3
+    assert t.get(path).json()['topics'][0]['affected']==1
+    query(db,'DELETE FROM guardians')
+    assert p.get(person).status_code==403

@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import PracticeSet from './PracticeSet.vue'
 import {ref,watch,computed} from 'vue'
 import {ClipboardCheck} from 'lucide-vue-next'
 type Row={id:string,title:string,student:string,name:string,submitted:string,show_keys:boolean,version:number,total:number,maximum:number,released:string}
 type Q={stem:string,options:string[],points:number,kind:string}
-type Paper={id:string,title:string,questions:Q[],answers:Record<number,string>,keys:string[],scores:number[]|null}
+type Paper={tags:{position:number,id:string,name:string,skill:string}[],id:string,title:string,questions:Q[],answers:Record<number,string>,keys:string[],scores:number[]|null}
 type Review=Paper & {automatic:(number|null)[],history:{scores:number[],version:number,total:number,note:string,created:string}[],photos:{id:string,question:number}[]}
+const emit=defineEmits<{practiced:[]}>()
 const props=defineProps<{room:string,roomName:string,role:string,rights:string[],api:(path:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
 const base='classes/'+props.room+'/grading'
 const rows=ref<Row[]>([]),papers=ref<Paper[]>([]),selected=ref<Row>(),detail=ref<Review>()
@@ -23,6 +25,7 @@ async function run(fn:()=>Promise<void>){
  busy.value=true;msg.value=''
  try{await fn()}catch(e){msg.value=(e as Error).message}finally{busy.value=false}
 }
+const topic=ref(''),pendingOnly=ref(false)
 const corrections=ref<{paper:string,position:number,content:string,created:string}[]>([])
 const notes=ref<Record<string,string>>({})
 const correctionURL='classes/'+props.room+'/insights/corrections'
@@ -32,7 +35,7 @@ async function correct(id:string,i:number){
  corrections.value.unshift(record);notes.value[key]='';msg.value='复习记录已保存，原成绩不变'
 }
 async function load(){
- rows.value=[];papers.value=[]
+ topic.value='';rows.value=[];papers.value=[]
  rows.value=await props.api(base)
  if(props.role==='student'){
   papers.value=await props.api(base+'/answers')
@@ -66,8 +69,13 @@ async function ai(i:number){
  if(!selected.value||!confirm('确认已取得授权并完成脱敏？本题及学生作答（含照片）将发送给机构配置的模型。'))return
  hints.value[i]=await props.api(path(selected.value)+'/ai/'+i,{})
 }
+const mistakes=computed(()=>papers.value.flatMap(p=>p.questions.flatMap((q,i)=>
+ p.scores&&p.scores[i]<q.points?[{p,i,tags:p.tags.filter(t=>t.position===i)}]:[])))
+const tags=computed(()=>new Map(mistakes.value.flatMap(x=>x.tags.map(t=>[t.id,t.name] as const))))
+function revised(p:Paper,i:number){return corrections.value.some(c=>c.paper===p.id&&c.position===i)}
 function visible(p:Paper,i:number){
- return !wrong.value||(p.scores&&p.scores[i]<p.questions[i].points)
+ return !wrong.value||!!(p.scores&&p.scores[i]<p.questions[i].points&&(!pendingOnly.value||!revised(p,i))
+   &&(!topic.value||p.tags.some(t=>t.position===i&&t.id===topic.value)))
 }
 defineExpose({rows})
 </script>
@@ -116,14 +124,25 @@ defineExpose({rows})
 </template>
 <template v-if="role==='student'">
 <div class="bar"><h4>{{wrong?'错题本':'教师答案区'}}</h4><button @click="wrong=!wrong">{{wrong?'查看教师答案':'仅看错题'}}</button></div>
+<div v-if="wrong&&mistakes.length" class="notebook">
+ <b>共 {{mistakes.length}} 题 · {{mistakes.filter(x=>!revised(x.p,x.i)).length}} 题待订正</b>
+ <select v-model="topic" aria-label="按知识点筛选"><option value="">全部知识点</option><option v-for="[id,name] in tags" :value="id">{{name}}</option></select>
+ <button :aria-pressed="pendingOnly" @click="pendingOnly=!pendingOnly">{{pendingOnly?'显示全部':'只看待订正'}}</button>
+</div>
+<p v-if="wrong&&papers.length&&!mistakes.some(x=>visible(x.p,x.i))">当前没有符合条件的错题。</p>
 <p v-if="!papers.length">暂无可查看的教师答案。</p>
 <p>仅显示已交卷且教师已授权的题目。错题还需公布成绩。</p>
-<template v-for="p in papers"><template v-for="(q,i) in p.questions"><article v-if="visible(p,i)">
+<template v-for="p in papers"><template v-for="(q,i) in p.questions"><article v-if="visible(p,i)" :key="p.id+i">
 <small>{{p.title}} · 第 {{i+1}} 题</small>
 <h4>{{q.stem}}</h4><p>{{q.options.map((v,j)=>'ABCDEFGH'[j]+'. '+v).join('　')}}</p>
 <p>我的作答　{{p.answers[i]||(q.kind==='photo'?'见原答卷照片':'未作答')}}</p>
 <b>教师答案　{{p.keys[i]||'未提供'}}</b>
 <div v-if="wrong">
+<b>{{revised(p,i)?'已订正':'待订正'}} · {{p.scores?.[i]}} / {{q.points}} 分</b>
+<div v-for="tag in p.tags.filter(t=>t.position===i)" :key="tag.id" class="tagPractice">
+ <small>{{tag.skill}} · {{tag.name}}</small>
+ <PracticeSet @finished="emit('practiced')" :base="'classes/'+room+'/insights'" :days="0" :topic="tag.id" :api="api"/>
+</div>
 <p v-for="r in corrections.filter(x=>x.paper===p.id&&x.position===i)">{{new Date(r.created).toLocaleString()}} · {{r.content}}</p>
 <textarea v-model="notes[p.id+':'+i]" maxlength="1500" placeholder="写下订正答案或复习心得"/>
 <button :disabled="!notes[p.id+':'+i]?.trim()" @click="run(()=>correct(p.id,i))">保存订正</button>
@@ -134,6 +153,11 @@ defineExpose({rows})
 </section>
 </template>
 <style scoped>
+.notebook{display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:var(--tint);padding:14px;border-radius:14px}
+.notebook select{width:auto;max-width:100%;margin:0}
+.notebook [aria-pressed=true]{background:var(--brand);color:white}
+.tagPractice{padding:12px;margin:12px 0;background:white;border-radius:14px}
+
 .scope{border-left:3px solid #00785f;padding-left:10px;color:#00785f}.grading{margin:18px 0;overflow-wrap:anywhere}.bar,h3{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.bar{justify-content:space-between}h3{margin:0}fieldset{margin:0;border:0;padding:0;min-width:0}
 .group,article{padding:14px;background:#eef9f5;border-radius:12px;margin:14px 0}.record{padding:10px 0;border-bottom:1px solid #e3eeeb}img{max-width:100%;max-height:340px}input,textarea,.response{border:1px solid #cadbd5;border-radius:10px;padding:10px;background:white;white-space:pre-wrap}input{width:80px}textarea{width:100%;margin-top:15px;font:inherit}p[role=status]{position:sticky;bottom:12px;padding:12px;background:#fff0cf;color:#754200}button{font-size:14px}strong{white-space:pre-wrap}
 </style>

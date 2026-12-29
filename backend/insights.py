@@ -1,4 +1,5 @@
 import tasklog
+import practice
 import io
 import json
 from collections import defaultdict
@@ -308,7 +309,7 @@ def routes(ME,DB,manage,require,audit):
             name=person.name
         else:
             require(teacher)
-        rows=query(db,'''SELECT p.id paper,p.title,p.category,p.questions,u.name,a.submitted,
+        rows=query(db,'''SELECT p.id paper,p.title,p.category,p.questions,u.name,a.student,a.submitted,
             to_char(p.opens AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') opens,
             g.total,g.scores,g.version,g.released
             FROM papers p JOIN attempts a ON p.id=a.paper JOIN members x ON x.id=a.student
@@ -324,7 +325,7 @@ def routes(ME,DB,manage,require,audit):
             audit(db,m,'export-grades',room)
             return workbook(rows)
         mapping=defaultdict(list)
-        for item in query(db,'''SELECT qt.paper,qt.position,t.skill,t.name FROM question_topics qt
+        for item in query(db,'''SELECT qt.paper,qt.position,t.id,t.skill,t.name FROM question_topics qt
            JOIN topics t ON qt.topic=t.id JOIN papers p ON p.id=qt.paper WHERE p.room=:r''',r=room):
             mapping[item.paper,item.position].append(item)
         data=summarize(rows,mapping)
@@ -341,7 +342,49 @@ def routes(ME,DB,manage,require,audit):
         if output=='pdf':
             audit(db,m,'report-pdf',student or room)
             return document(data)
+        # Count each lost item once even if the question has multiple topic tags.
+        errors=untagged=0
+        affected=defaultdict(set)
+        lost=defaultdict(int)
+        for row in rows:
+            if row.scores is None:
+                continue
+            for i,score in enumerate(row.scores):
+                if score>=row.questions[i]['points']:
+                    continue
+                errors+=1
+                tags=mapping[row.paper,i]
+                untagged+=not tags
+                for tag in tags:
+                    affected[tag.id].add(row.student)
+                    lost[tag.id]+=1
+        ids={(t.skill,t.name):t.id for tags in mapping.values() for t in tags}
+        runs=query(db,"""SELECT d.topic,count(DISTINCT d.student) learners,count(*) rounds,
+                    sum(cardinality(d.scores)) attempted,sum(cardinality(array_positions(d.scores,true))) passed
+                    FROM practice_runs d JOIN access a ON a.member=d.student AND a.room=d.room
+                    JOIN members x ON x.id=d.student AND x.active
+                    WHERE d.room=:r AND (:whole OR d.student=:s) AND d.finished IS NOT NULL
+                    AND (:days=0 OR d.finished>=now()-make_interval(days=>:days))
+                    GROUP BY d.topic""",r=room,whole=not student,s=student or m.id,days=days)
+        progress={r.topic:dict(r) for r in runs}
+        for t in data['topics']:
+            key=ids[t['skill'],t['name']]
+            t.update(id=key,missed=lost[key],affected=len(affected[key]),practice=progress.get(key),
+                     guidance=PRACTICE[SKILLS.index(t['skill'])])
+        data.update(errors=errors,untagged=untagged)
         return data
+
+    @router.post('/practice/{topic}')
+    def start_practice(room:UUID,topic:UUID,days:int=28,m=ME,db=DB):
+        practice.authorize(db,m,room,require)
+        data=report(room,m.id,days,'view',m,db)
+        item=next((x for x in data['topics'] if x['id']==topic and x['missed']),None)
+        require(item)
+        return practice.start(db,m,room,item,require)
+
+    @router.post('/practice/{key}/submit')
+    def submit_practice(room:UUID,key:UUID,body:practice.Submission,m=ME,db=DB):
+        return practice.submit(db,m,room,key,body.answers,require)
 
     @router.post('/plan')
     def plan(room:UUID,student:UUID|None=None,days:int=28,m=ME,db=DB):
