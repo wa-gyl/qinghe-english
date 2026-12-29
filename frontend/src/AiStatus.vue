@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SpeechSettings from './SpeechSettings.vue'
 import SkillLibrary from './SkillLibrary.vue'
 import {ref,onMounted,computed} from 'vue'
 import {Bot} from 'lucide-vue-next'
@@ -61,6 +62,7 @@ onMounted(()=>run('load'))
 </script>
 <template>
 <section class="ai">
+ <SpeechSettings :api="api"/>
  <details open>
   <summary><Bot/> AI 管理中心 · 模型、提示词与技能 <span>{{saved?.ready?'模型已配置':'未启用或使用本地功能'}}</span></summary>
   <label>配置范围<select :value="agent" :disabled="busy" @change="switchAgent">

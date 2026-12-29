@@ -13,6 +13,7 @@ from uuid import UUID
 import ai
 import knowledge
 import teaching
+import speech
 import olefile
 from cryptography.fernet import Fernet, InvalidToken
 from defusedxml import ElementTree as ET
@@ -492,5 +493,58 @@ def routes(ME,DB,manage,require,audit):
     @router.post('/{deck}/ask')
     def ask(room:UUID,deck:UUID,body:Question,m=ME,db=DB):
         return coach(room,body,m,db,deck)
+
+    def speech_access(room,m,db):
+        skills=available(room,m,db)
+        row=speech.settings(db,m)
+        default=ai.profile(db,m.org,'default')
+        enabled=bool(row and row.enabled and (not default or default.enabled))
+        return row,enabled and 'oral_partner' in skills,enabled and 'pronunciation_coach' in skills
+
+    @router.get('/voice/options')
+    def voice_options(room:UUID,m=ME,db=DB):
+        _,talk,rate=speech_access(room,m,db)
+        return dict(talk=talk,rate=rate,samples=speech.samples,
+                    scenes=[dict(id=k,title=v[0],prompt=v[1][0]) for k,v in speech.scenes.items()])
+
+    @router.post('/voice/{mode}')
+    def voice(room:UUID,mode:Literal['talk','rate'],body:speech.Recording,
+              deck:UUID|None=None,revision:int=0,page:int=0,m=ME,db=DB):
+        def authorize():
+            row,talk,rate=speech_access(room,m,db)
+            if not (talk if mode=='talk' else rate):
+                raise HTTPException(403,'该语音功能未启用，请联系管理员')
+            guard(room,m,db)
+            if deck:
+                require(mode=='rate' and page>=0)
+                text=student_page(db,m,room,deck,revision,page)
+                phrases=[x.strip() for x in re.split(r'[.!?。！？\n]+',text)
+                         if re.fullmatch(r"[A-Za-z’',;: -]{1,180}",x.strip()) and re.search('[A-Za-z]',x)]
+            else:
+                phrases=speech.samples
+            if mode=='rate':
+                require(body.sentence<len(phrases))
+                return row,phrases[body.sentence]
+            return row,None
+
+        require(m.role=='student')
+        with tasklog.track(m,'voice' if mode=='talk' else 'pronunciation',room):
+            tasklog.step('核对学生与测试状态')
+            row,target=authorize()
+            if target:
+                result=speech.recognize(row,body,target)
+                authorize()
+                return result
+            scope=f'{m.org}/{m.id}/{room}/speech/{body.scene}'
+            history=prior_turns(body.conversation,scope)
+            require(len(history)<5)
+            text=speech.recognize(row,body)
+            authorize()
+            reply,done,adaptive=speech.respond(ai.settings(db,m.org,'speaking'),body.scene,history,text)
+            authorize()
+            prompt=history[-1]['next'] if history else speech.scenes[body.scene][1][0]
+            history.append(dict(prompt=prompt,reply=text,next=reply))
+            token=dialogs.encrypt(json.dumps(dict(scope=scope,turns=history)).encode())
+            return dict(text=text,reply=reply,done=done,adaptive=adaptive,conversation=token.decode())
 
     return router

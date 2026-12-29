@@ -1042,3 +1042,62 @@ def test_teaching_continuity(db,monkeypatch):
     query(db,'UPDATE decks SET revision=2 WHERE id=:d',d=deck)
     assert s.post(url,json=body).status_code==409
     assert s.post(url,json=dict(body,revision=2)).status_code==403
+
+
+def test_speech(db,tmp_path,monkeypatch):
+    import ai,speech,base64,json,httpx
+    monkeypatch.setattr(ai,'key_file',tmp_path/'secret')
+    a,s,t=client('admin'),client('student'),client('teacher')
+    path='admin/speech'
+    room=s.get('me').json()['rooms'][0]['id']
+    base=f'classes/{room}/decks/voice/'
+    assert not s.get(base+'options').json()['talk']
+    config=dict(region='eastus',key='test-speech-key',enabled=True)
+    assert t.put(path,json=config).status_code==403
+    assert s.get(path).status_code==403
+    assert a.put(path,json=dict(config,region='bad.example')).status_code==422
+    assert a.put(path,json=config).is_success
+    assert config['key'] not in a.get(path).text
+    assert not client('other_admin').get(path).json()['has_key']
+    assert s.get(base+'options').json()['rate']
+    assert client('student2').get(base+'options').status_code==403
+    body=dict(pcm=base64.b64encode(bytes(16000)).decode())
+    assert s.post(base+'talk',json=dict(pcm='bad')).status_code==422
+    assert s.post(base+'rate?deck=00000000-0000-0000-0000-000000000000&page=-1',json=body).status_code==403
+    calls=[]
+    result=dict(RecognitionStatus='Success',DisplayText='I like music.')
+    def send(self,request):
+        calls.append(request)
+        assert request.headers['Ocp-Apim-Subscription-Key']==config['key']
+        return httpx.Response(200,json=result)
+    monkeypatch.setattr(httpx.HTTPTransport,'handle_request',send)
+    assert a.post(path+'/test').is_success
+    assert s.post(base+'rate',json=body).status_code==502
+    result['NBest']=[dict(PronScore=80,AccuracyScore=81,FluencyScore=83,CompletenessScore=99,
+        Words=[dict(Word='school',AccuracyScore=60,Phonemes=[dict(Phoneme='s',AccuracyScore=52)]),
+               dict(Word='park',ErrorType='Omission')])]
+    report=s.post(base+'rate',json=body).json()
+    assert report['total']==80 and '/s/' in report['words'][0]['tip'] and '漏读' in report['words'][1]['tip']
+    assert calls[-1].content.startswith(b'RIFF')
+    opts=json.loads(base64.b64decode(calls[-1].headers['Pronunciation-Assessment']))
+    assert opts['ReferenceText']==speech.samples[0]
+    monkeypatch.setattr(ai,'settings',lambda *args:ai.Config('https://example.org','demo','','fixture',True,True))
+    monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:dict(index=1,text='unsafe'))
+    talk=s.post(base+'talk',json=body).json()
+    assert talk['adaptive'] and talk['reply']==speech.scenes['school'][1][2]
+    body['conversation']=talk['conversation']
+    assert s.post(base+'talk',json=dict(body,scene='cafe')).status_code==403
+    assert s.post(base+'talk',json=body).json()['reply']!=talk['reply']
+    assert 'I like music' not in a.get('admin/tasks').text
+    assert a.put(path,json=dict(config,key='',enabled=False)).is_success
+    assert s.post(base+'rate',json=body).status_code==403
+
+
+def test_speech_followup(monkeypatch):
+    import speech,ai
+    cfg=ai.Config('https://example.org','demo','','fixture',True,True)
+    replies=iter([dict(question='What music do you like?',index=0),dict(safe=True),
+                  dict(question='What is your full name?',index=0),dict(safe=False)])
+    monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:next(replies))
+    assert speech.respond(cfg,'school',[],'Music')[0]=='What music do you like?'
+    assert speech.respond(cfg,'school',[],'Music')[0]==speech.scenes['school'][1][1]

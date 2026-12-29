@@ -159,7 +159,7 @@ def ai_tasks(status:str='',kind:str='',page:int=1,m=ME,db=DB):
     admin(m)
     require(1<=page<=1000000)
     kinds={k:v[0] for k,v in ai.agents.items() if k!='rerank'}
-    kinds.update(search='教材检索',script='课件讲稿',test='模型测试')
+    kinds.update(voice='语音对话',pronunciation='发音评测',search='教材检索',script='课件讲稿',test='模型测试')
     return dict(kinds=kinds,**tasklog.history(db,m.org,status,kind,page))
 
 class ModelConfig(BaseModel):
@@ -583,6 +583,8 @@ import grading
 app.include_router(grading.routes(ME,DB,manage,require,audit))
 import insights
 app.include_router(insights.routes(ME,DB,manage,require,audit))
+import speech
+app.include_router(speech.routes(ME,DB,admin,audit))
 import classroom
 app.include_router(classroom.routes(ME,DB,manage,require,audit))
 import messages

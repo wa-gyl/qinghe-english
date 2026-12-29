@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import VoiceLab from './VoiceLab.vue'
 import CoachPanel from './CoachPanel.vue'
 import FoxBuddy from './FoxBuddy.vue'
 import ReadCheck from "./ReadCheck.vue"
@@ -9,6 +10,7 @@ type Deck=Item & {title:string,pages:{text:string,script:string,approved:boolean
 const props=defineProps<{initial?:string,room:string,teacher:boolean,api:(url:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
 const coach=ref<InstanceType<typeof CoachPanel>>()
 const skills=ref<{id:string,name:string}[]>([])
+const live=ref(false)
 const base='classes/'+props.room+'/decks'
 const list=ref<Item[]>([]),deck=ref<Deck>(),idx=ref(0),page=computed(()=>deck.value?.pages[idx.value])
 const busy=ref(false),msg=ref(''),dirty=ref(false),status=ref('准备好了')
@@ -164,7 +166,10 @@ async function ask(text:string,skill:string,conversation:string){
 <button v-if="deck" :disabled="busy" @click="leave()&&run(async()=>{await save();close();await refresh()})">返回课件列表</button>
 <button v-else @click="run(refresh)">刷新</button></div>
 <p v-if="busy||msg" role="status">{{busy?'正在处理…':msg}}</p>
-<fieldset :disabled="busy||asking">
+<VoiceLab v-if="!teacher&&(!deck||page)" :key="(deck?.id||'home')+idx" :api="api" :base="base"
+ :lesson="deck&&page?{id:deck.id,revision:deck.revision,page:idx,text:page.text}:undefined"
+ :accent="accent" :voice="voice" :speed="speed" :disabled="busy||asking||recording||speaking" @active="live=$event"/>
+<fieldset :disabled="busy||asking||live">
 <template v-if="!deck">
 <div v-if="!teacher" class="companion">
  <FoxBuddy :mode="asking?'think':'idle'"/>
@@ -210,7 +215,7 @@ async function ask(text:string,skill:string,conversation:string){
 <p v-if="!choices.length">未检测到该口音的设备声线，可安装语音包后重试。</p>
 <div class="line"><button :disabled="recording||!idx" @click="run(()=>turn(idx-1))"><ChevronLeft/>上一页</button>
 <button :disabled="recording||idx+1===deck.pages.length" @click="run(()=>turn(idx+1))">下一页<ChevronRight/></button></div>
-<ReadCheck v-if="!recording&&!speaking" :key="idx+accent" :text="page.text" :accent="accent"/>
+<ReadCheck v-if="!live&&!recording&&!speaking" :key="idx+accent" :text="page.text" :accent="accent"/>
 </div>
 <aside><div class="line"><FoxBuddy :mode="recording?'listen':asking?'think':speaking&&!paused?'talk':'idle'"/><b>小禾老师</b><small>{{status}}</small></div>
 <div class="practice"><strong>跟读练习</strong><p>限 60 秒，录音仅本页试听，不发送给模型。翻页或离开会清除录音。</p>
