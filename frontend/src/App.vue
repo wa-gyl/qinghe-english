@@ -176,16 +176,17 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <label v-if="change||resetting">新密码<div><input type="password" autocomplete="new-password" required minlength="10" v-model="newPass" placeholder="至少 10 个字符"></div></label>
 <button class="primary" :disabled="busy">{{busy?'请稍候':resetting?'改密并登录':change?'确认修改':'登录'}}<ArrowRight/></button>
 <button type="button" v-if="resetting" @click="clear();msg=''">返回登录</button><p v-else-if="!change">忘记密码？请联系机构管理员。</p></form></main>
-<main v-else class="workspace" :class="[me.role,{young:junior&&me.role==='student'}]">
+<main v-else class="workspace" :class="[me.role,{inside:page!=='home',young:junior&&me.role==='student'}]">
 <nav class="rail" :class="{compact:overflow.length}" aria-label="主导航">
 <button v-for="x in primary" :key="x.id" :aria-current="active===x.id?'page':undefined" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button>
 <button v-if="overflow.length" class="more" :aria-current="page==='more'||overflow.some(x=>x.id===active)?'page':undefined" @click="visit('more')"><Menu/>更多</button>
 </nav>
 <div class="toolbar">
 <b v-if="page==='home'">{{admin?'机构概览':me.role==='parent'?'孩子的学习':me.name+'，你好！'}}</b>
-<b v-else>{{primary.find(x=>x.id===active)?.label||'更多'}} · {{roles[me.role]}}端</b>
+<b v-else><component :is="primary.find(x=>x.id===active)?.icon||Menu"/>{{primary.find(x=>x.id===active)?.label||'更多'}}</b>
 <button v-if="me.role==='student'&&page==='home'" class="age" @click="switchAge" aria-label="切换儿童版和青少年版">{{junior?'儿童版':'青少年版'}} ⇄</button>
 <select v-if="room&&(!admin||['operations','settings','roster','progress','ai'].includes(page))" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
+<button class="aiLink" v-if="me.role==='teacher'&&['papers','insight','grading'].includes(page)" @click="visit('ai')"><Sparkles/>AI 中心</button>
 <button aria-label="刷新" title="刷新" :disabled="busy" @click="canLeave()&&run(refresh)"><RefreshCw/></button>
 </div>
 <div v-if="page==='more'" class="shortcuts"><button v-for="x in overflow" :key="x.id" @click="visit(x.id)"><component :is="x.icon"/>{{x.label}}</button></div>
@@ -205,7 +206,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <button @click="author('generate')"><Sparkles/>智能出题</button>
 <button @click="author('import')"><NotebookPen/>试卷解析</button>
 <button @click="visit('insight')"><ChartNoAxesCombined/>学情分析</button></div>
-<button v-if="me.role==='teacher'&&['papers','insight','grading'].includes(page)" @click="visit('ai')"><Sparkles/>AI 中心</button>
+
 <Studio ref="studio" v-show="page==='ai'" :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
 <Messages v-show="page==='inbox'" ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
 <Papers v-show="page==='papers'" :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>

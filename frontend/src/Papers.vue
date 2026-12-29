@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FoxBuddy from './FoxBuddy.vue'
 import CourseSkills,{type Option} from './CourseSkills.vue'
 import {h,nextTick,computed,ref,watch,onBeforeUnmount} from 'vue'
 import {FileText,Plus,ChevronRight} from 'lucide-vue-next'
@@ -16,6 +17,17 @@ const empty=()=>({title:'',category:categories[1],original:'',filename:'',revisi
  opens:local(new Date()),due:local(new Date(Date.now()+86400000)),published:'',closed:false,receipt:''})
 const form=ref(empty()),items=ref<Item[]>([]),id=ref(''),preview=ref(false),busy=ref(false)
 const answers=ref<Record<number,string>>({}),info=ref(''),error=ref(''),dirty=ref(false)
+const filter=ref('全部'),clock=ref(Date.now())
+const ticker=window.setInterval(()=>clock.value=Date.now(),30000)
+onBeforeUnmount(()=>clearInterval(ticker))
+const filters=props.teacher?['全部','草稿','已发布','已截止']:['全部','待完成','已提交','已截止']
+function state(x:Item){
+ if(props.teacher&&!x.published)return '草稿'
+ if(x.submitted)return '已提交'
+ if(Date.parse(x.due)<=clock.value)return '已截止'
+ return props.teacher?'已发布':'待完成'
+}
+const visible=computed(()=>items.value.filter(x=>filter.value==='全部'||state(x)===filter.value))
 const frozen=computed(()=>!!form.value.receipt||form.value.closed)
 const photos=ref<{id:string,question:number}[]>([])
 const photoURL=computed(()=>'classes/'+props.room+'/grading/'+id.value+'/photos')
@@ -238,6 +250,8 @@ async function submit(){
  if(dirty.value)return
  const r=await props.api(base+'/'+id.value+'/submit',{revision:form.value.revision})
  form.value.receipt=r.receipt
+ await nextTick()
+ document.querySelector('.papers .receipt')?.scrollIntoView({block:'center'})
  const item=items.value.find(x=>x.id===id.value)
  if(item)item.submitted=new Date().toISOString()
 }
@@ -264,10 +278,11 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 <button v-if="id" :disabled="busy" @click="task(back)">返回列表</button>
 <button v-else-if="teacher" class="green" @click="start"><Plus/>创建作业</button></div>
 <template v-if="!id">
-<p v-if="!items.length">本班暂无作业</p>
-<button class="row" v-for="x in items" :key="x.id" :disabled="busy" @click="open(x)">
-<span>{{x.title}}<small>{{x.category}} · {{time(x.due)}} 截止</small></span>
-<em>{{teacher&&!x.published?'草稿':x.submitted?'已提交':Date.parse(x.due)<=Date.now()?'已截止':teacher?'已发布':'去作答'}}</em><ChevronRight/></button>
+<div class="segments" aria-label="作业状态"><button v-for="f in filters" :key="f" :aria-pressed="filter===f" @click="filter=f">{{f}}</button></div>
+<p v-if="!visible.length" class="empty">{{items.length?'没有符合条件的作业':'本班暂无作业'}}</p>
+<button class="row" v-for="x in visible" :key="x.id" :disabled="busy" @click="open(x)">
+<FileText/><span>{{x.title}}<small>{{x.category}} · {{time(x.due)}} 截止</small></span>
+<em :class="{muted:state(x)==='已截止'}">{{state(x)==='待完成'?'去作答':state(x)}}</em><ChevronRight/></button>
 </template>
 <fieldset v-else :disabled="busy">
 <template v-if="teacher&&!preview">
@@ -315,7 +330,7 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 </template>
 <template v-else>
 <h2>{{form.title}}</h2><p v-if="teacher">发布班级 · {{name}}</p><p>{{form.category}} · {{total}} 分 · {{time(form.due)}} 截止</p>
-<p v-if="form.receipt">已提交 · 回执 {{form.receipt}}</p><p v-else-if="form.closed">已截止，仅供查看</p>
+<div v-if="form.receipt" class="receipt"><FoxBuddy v-if="!teacher" mode="success"/><small>已提交 · 回执 {{form.receipt}}</small></div><p v-else-if="form.closed">已截止，仅供查看</p>
 <div v-if="!teacher" class="line controls">
 <b>{{single?'第 '+(position+1)+' / '+form.questions.length+' 题':'已答 '+completed+' / '+form.questions.length}}</b>
 <button v-if="!narrow" :class="{green:single}" @click="whole=false">单题</button>

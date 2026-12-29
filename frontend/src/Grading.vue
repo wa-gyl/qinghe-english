@@ -10,6 +10,11 @@ const base='classes/'+props.room+'/grading'
 const rows=ref<Row[]>([]),papers=ref<Paper[]>([]),selected=ref<Row>(),detail=ref<Review>()
 const scores=ref<(number|string|null)[]>([]),note=ref(''),busy=ref(false),msg=ref(''),wrong=ref(true)
 const hints=ref<Record<number,{transcription:string,comment:string,score:number|null}>>({})
+const stage=ref('全部')
+function state(r:Row){
+ return !r.submitted?'未交':!r.version?'待复核':r.released?'已公布':'待公布'
+}
+const filteredRows=computed(()=>rows.value.filter(r=>stage.value==='全部'||state(r)===stage.value))
 const incomplete=computed(()=>scores.value.some(x=>x===null||x===''))
 const total=computed(()=>scores.value.reduce<number>((v,x)=>v+Number(x),0))
 const path=(r:Row)=>base+'/'+r.id+'/reviews/'+r.student
@@ -96,11 +101,13 @@ defineExpose({rows})
 <p v-else>无登记或修改成绩权限</p>
 </template>
 <template v-else>
-<p v-if="!rows.length">{{roomName}}暂无记录，请核对上方所选班级。</p>
-<template v-for="(r,i) in rows">
-<div v-if="role==='teacher'&&r.id!==rows[i-1]?.id" class="bar group"><b>{{r.title}}</b>
+<div v-if="role==='teacher'" class="segments" aria-label="批改状态">
+<button v-for="s in ['全部','待复核','待公布','已公布','未交']" :key="s" :aria-pressed="stage===s" @click="stage=s">{{s}}</button></div>
+<p v-if="!filteredRows.length" class="empty">{{rows.length?'没有符合条件的作业':'本班暂无成绩记录'}}</p>
+<template v-for="(r,i) in filteredRows">
+<div v-if="role==='teacher'&&r.id!==filteredRows[i-1]?.id" class="bar group"><b>{{r.title}}</b>
 <button v-if="rights.includes('publish')" @click="run(()=>visibility(r))">{{r.show_keys?'撤回答案':'公布答案'}}</button></div>
-<div class="bar record"><span>{{r.name}} <small v-if="role!=='teacher'"> · {{r.title}}</small></span>
+<div class="bar record"><span class="studentName">{{r.name}} <small v-if="role!=='teacher'"> · {{r.title}}</small></span>
 <template v-if="role==='teacher'"><span>{{!r.submitted?'未交':!r.version?'待复核':r.total+' 分 · '+(r.released?'已公布':'待公布')}}</span>
 <button v-if="r.submitted" @click="run(()=>review(r))">{{r.version?'查看记录':'批改'}}</button>
 <button v-if="r.version&&!r.released&&rights.includes('record')" @click="run(()=>release(r))">公布成绩</button></template>

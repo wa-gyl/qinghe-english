@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FoxBuddy from './FoxBuddy.vue'
 import ReadCheck from "./ReadCheck.vue"
 import {computed,ref,onBeforeUnmount,watch} from 'vue'
 import {Volume2,Mic,Pause,ChevronLeft,ChevronRight,Upload,BookOpen} from 'lucide-vue-next'
@@ -164,7 +165,7 @@ async function ask(text=question.value){
 <label class="upload" v-if="teacher"><Upload/> 上传 PPT 或 PPTX · 最大 32 MB<input type="file" accept=".ppt,.pptx" @change="upload"></label>
 <p v-if="!list.length">当前班级暂无课件。</p>
 <button v-for="d in list" class="entry" :key="d.id" @click="run(()=>open(d.id))">
-<span>{{d.filename}}</span><small>{{teacher?(d.published?'已发布':'私有草稿'):d.position===null?'开始学习':'继续第 '+(d.position+1)+' 页'}}</small><ChevronRight/></button>
+<BookOpen/><span>{{d.filename}}</span><small>{{teacher?(d.published?'已发布':'私有草稿'):d.position===null?'开始学习':'继续第 '+(d.position+1)+' 页'}}</small><ChevronRight/></button>
 </template>
 <template v-else-if="page">
 <div v-if="teacher" @input="dirty=true">
@@ -173,7 +174,7 @@ async function ask(text=question.value){
 <p>教学原件和教师备注不发给学生。仅发布勾选页的文字与讲稿，图片与动画请在原件中查看。</p>
 <div class="line"><button v-for="(s,i) in deck.source" :class="{active:i===idx}" @click="idx=i">{{i+1}}{{deck.pages[i].approved?' ✓':s.restricted?' !':''}}</button></div>
 <div class="columns">
-<div class="slide"><small>原件文字 · 第 {{idx+1}} 页</small><p v-if="deck.source[idx].restricted">旧版、隐藏或疑似答案页，默认隔离。请仅手工录入安全内容。</p>
+<div class="slide"><progress class="reading-track" :max="deck.pages.length" :value="idx+1" aria-label="当前课件页码"/><small>原件文字 · 第 {{idx+1}} 页</small><p v-if="deck.source[idx].restricted">旧版、隐藏或疑似答案页，默认隔离。请仅手工录入安全内容。</p>
 <pre>{{deck.source[idx].text||'没有可提取文字'}}</pre></div>
 <div>
 <label>学生可见文字<textarea maxlength="4000" v-model="page.text" @input="page.approved=false"/></label>
@@ -208,7 +209,7 @@ async function ask(text=question.value){
 </div>
 <ReadCheck v-if="!recording&&!speaking" :key="idx+accent" :text="page.text" :accent="accent"/>
 </div>
-<aside><div class="line"><img src="/fox.png" alt="卡通老师小禾" :class="{talk:speaking&&!paused,listen:recording,think:asking}"><b>小禾老师</b><small>{{status}}</small></div>
+<aside><div class="line"><FoxBuddy :mode="recording?'listen':asking?'think':speaking&&!paused?'talk':'idle'"/><b>小禾老师</b><small>{{status}}</small></div>
 <p class="script">{{page.script||'听一遍，再试着自己读一遍吧。'}}</p>
 <button v-if="page.script" :disabled="recording" @click="speak(true)">听讲解</button>
 <label>提问小禾<textarea v-model="question" maxlength="400" placeholder="怎样判断句子的时态？"/></label>
@@ -221,5 +222,5 @@ async function ask(text=question.value){
 </section>
 </template>
 <style scoped>
-.lesson{overflow-wrap:anywhere}fieldset{border:0;margin:0;padding:0;min-width:0}.line,.controls,.entry,h3,.check,.upload{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.line{justify-content:space-between;margin:10px 0}h3{margin:0}button,a{font-size:15px;color:#00745c}button{display:inline-flex;margin:4px 0}.green,.active{background:#00765e;color:white}.entry{width:100%;text-align:left;border-bottom:1px solid #d9eae4;padding:18px 5px}.entry span{flex:1}.upload,.practice,.script{background:#f2f7f6;border-radius:12px;padding:16px}.upload{margin-bottom:16px}.columns{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:22px}.slide{background:#dbf6ec;padding:26px;border-radius:18px;align-self:start;margin-top:14px}pre,.script{white-space:pre-wrap;line-height:1.7}.slide pre{font:600 22px/1.65 system-ui;max-height:405px;overflow:auto}.script{font-size:16px;color:#193b43}textarea,input:not([type=checkbox]),select{display:block;border:1px solid #cfdfda;border-radius:10px;font:inherit;width:100%;padding:10px;margin-top:7px}textarea{min-height:112px}input[type=checkbox]{flex:none;accent-color:teal;width:20px;height:20px}.controls select{width:auto;max-width:100%;flex:1;min-width:79px}.controls select:nth-child(2){flex:2}img{width:82px;border-radius:50%}audio{width:100%}p[role=status]{color:#805115;background:#fff6de;padding:12px}.talk{animation:bob .55s infinite alternate}.listen{box-shadow:0 0 0 5px #65d6ae}.think{animation:bob 1.3s infinite alternate}@keyframes bob{to{transform:translateY(-4px) rotate(5deg)}}@media(prefers-reduced-motion:reduce){img{animation:none!important}}@media(max-width:730px){.lesson{padding:14px}.columns{grid-template-columns:minmax(0,1fr)}.slide{padding:16px}.slide pre{font-size:19px}.controls select{font-size:13px;padding:6px}}
+.lesson{overflow-wrap:anywhere}fieldset{border:0;margin:0;padding:0;min-width:0}.line,.controls,.entry,h3,.check,.upload{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.line{justify-content:space-between;margin:10px 0}h3{margin:0}button,a{font-size:15px;color:#00745c}button{display:inline-flex;margin:4px 0}.green,.active{background:#00765e;color:white}.entry{width:100%;text-align:left;border-bottom:1px solid #d9eae4;padding:18px 5px}.entry span{flex:1}.upload,.practice,.script{background:#f2f7f6;border-radius:12px;padding:16px}.upload{margin-bottom:16px}.columns{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:22px}.slide{background:#dbf6ec;padding:26px;border-radius:18px;align-self:start;margin-top:14px}pre,.script{white-space:pre-wrap;line-height:1.7}.slide pre{font:600 22px/1.65 system-ui;max-height:405px;overflow:auto}.script{font-size:16px;color:#193b43}textarea,input:not([type=checkbox]),select{display:block;border:1px solid #cfdfda;border-radius:10px;font:inherit;width:100%;padding:10px;margin-top:7px}textarea{min-height:112px}input[type=checkbox]{flex:none;accent-color:teal;width:20px;height:20px}.controls select{width:auto;max-width:100%;flex:1;min-width:79px}.controls select:nth-child(2){flex:2}audio{width:100%}p[role=status]{color:#805115;background:#fff6de;padding:12px}@media(max-width:730px){.lesson{padding:14px}.columns{grid-template-columns:minmax(0,1fr)}.slide{padding:16px}.slide pre{font-size:19px}.controls select{font-size:13px;padding:6px}}
 </style>

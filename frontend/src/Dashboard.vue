@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FoxBuddy from './FoxBuddy.vue'
 import {computed,onUnmounted,ref,watch} from 'vue'
 import {ArrowRight,BookOpen,CalendarDays,CheckCircle2,ChevronRight,ClipboardCheck,FileText,GraduationCap,Layers,MessageCircle,NotebookPen,Play,Plus,UserRound} from 'lucide-vue-next'
 type Person={name:string,role:string}
@@ -84,7 +85,8 @@ function due(s:string){return new Date(s).toLocaleString('zh-CN',{month:'numeric
   <div v-if="publish||student" class="cover">
    <div v-if="junior&&student" class="fox" role="img" aria-label="小禾戴着耳机读英语书"></div>
    <div class="copy">
-    <strong>{{teacher?'最近课件':junior?'小禾陪你读':'AI 英语课堂'}}</strong>
+    <FoxBuddy v-if="student&&junior" class="hello"/>
+    <strong v-else>{{teacher?'最近课件':'AI 英语课堂'}}</strong>
     <h1>{{deck?.filename.replace(/\.pptx?$/i,'')|| (deckError?'查看课件列表':room.name)}}</h1>
     <button class="cta" @click="emit('action','lesson',deck?.id||'')">{{teacher?'打开课件':!deck?'进入课堂':junior?'开始跟读':deck.position!=null?'继续学习':'开始学习'}}<Play v-if="student&&junior" fill="currentColor"/><ArrowRight v-else/></button>
    </div>
@@ -203,6 +205,9 @@ h1{font-size:clamp(27px,3vw,43px);line-height:1.17;margin:20px 0 26px;letter-spa
 .kids .cover{display:block;padding:0;background:transparent;border:0;box-shadow:none}
 .fox{background:url(/meadow.webp) center 53%/cover;aspect-ratio:1.35}
 .kids .copy{position:relative;background:#fffdf6;width:100%;border-radius:40px 40px 0 0;padding:20px;margin-top:-32px}
+.kids .hello{min-height:52px}
+.hello :deep(button){width:60px}
+.hello :deep(span:empty)::after{content:'点点小禾，打个招呼';font-size:14px;color:#33624c}
 .kids h1{font-size:24px;margin:10px 0 18px}
 .kids .cta{width:100%;border-radius:30px;box-shadow:0 4px 0 #075932;font-size:20px}
 .kids .study{align-self:center;margin:16px}

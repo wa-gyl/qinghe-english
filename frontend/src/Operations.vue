@@ -49,7 +49,7 @@ function unlink(){
 <section id="operations">
 <h3>账号与学籍管理</h3>
 <fieldset :disabled="busy">
-<label>重置登录密码<select v-model="user" @change="secret=undefined">
+<div class="op"><label>重置登录密码<select v-model="user" @change="secret=undefined">
 <option value="">选择账号</option>
 <option v-for="x in people.filter(x=>x.role!=='admin')" :key="x.id" :value="x.id">{{roles[x.role]}} · {{person(x.id)}}</option>
 </select></label>
@@ -57,11 +57,12 @@ function unlink(){
 <div v-if="secret" class="secret">{{secret.login}} 临时密码 <code>{{secret.password}}</code>
 <p>请单独安全交付。24 小时内有效，登录时必须更换。</p>
 <button @click="secret=undefined">隐藏临时密码</button></div>
+</div>
 <template v-if="room">
-<label>直接分班<select v-model="unplaced"><option value="">选择未分班学生</option>
+<div class="op"><label>直接分班<select v-model="unplaced"><option value="">选择未分班学生</option>
 <option v-for="s in people.filter(x=>x.role==='student'&&data&&!data.students.some(a=>a.member===x.id))" :key="s.id" :value="s.id">{{person(s.id)}}</option></select></label>
 <button :disabled="!unplaced" @click="act('assign','确认将 '+person(unplaced)+' 分到 '+roomName(room)+'？',{member:unplaced,room})">加入当前班级</button>
-<label>{{roomName(room)}} · 转班与退班<select aria-label="原班学生" v-model="student" @change="destination=''">
+</div><div class="op"><label>{{roomName(room)}} · 转班与退班<select aria-label="原班学生" v-model="student" @change="destination=''">
 <option value="">选择本班学生</option>
 <option v-for="x in students" :value="x.member" :key="x.member">{{person(x.member)}}</option>
 </select></label>
@@ -70,9 +71,9 @@ function unlink(){
 <option v-for="r in targets" :value="r.id" :key="r.id">{{r.name}}</option>
 </select>
 <button :disabled="!student||!destination" @click="move(destination)">确认转班</button>
-<button class="danger" :disabled="!student" @click="move('')">退出本班</button>
+<button class="danger" :disabled="!student" @click="move('')">退出本班</button></div>
 </template>
-<label>直接绑定家长与学生<select v-model="parent"><option value="">选择家长</option>
+<div class="op"><label>直接绑定家长与学生<select v-model="parent"><option value="">选择家长</option>
 <option v-for="p in people.filter(x=>x.role==='parent')" :key="p.id" :value="p.id">{{person(p.id)}}</option></select></label>
 <select v-model="child" aria-label="绑定学生"><option value="">选择学生</option>
 <option v-for="s in people.filter(x=>x.role==='student')" :key="s.id" :value="s.id">{{person(s.id)}}</option></select>
@@ -81,7 +82,7 @@ function unlink(){
 <option value="">选择绑定关系</option>
 <option v-for="x in data?.links" :key="x.parent+x.child" :value="x.parent+'/'+x.child">{{person(x.parent)}} → {{person(x.child)}}</option>
 </select></label>
-<button class="danger" :disabled="!pair" @click="unlink">解除绑定</button>
+<button class="danger" :disabled="!pair" @click="unlink">解除绑定</button></div>
 <p role="status" v-if="notice">{{notice}}</p>
 </fieldset>
 <details><summary>机构操作日志 · 最近 100 条</summary>

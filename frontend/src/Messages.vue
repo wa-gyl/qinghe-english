@@ -11,6 +11,12 @@ const target=ref(''),body=ref(''),starts=ref(''),ends=ref(''),draft=ref<Record<s
 const choices=computed(()=>props.members.filter(m=>m.role===(parent?'student':'teacher')))
 const status:Record<string,string>={pending:teacher?'待处理':parent?'待审批':'待回复',answered:'已回复',approved:'已批准',rejected:'未批准'}
 function alertRow(x:Row){return teacher?x.status==='pending':!!x.handled&&!x.seen}
+const filter=ref('全部')
+const visible=computed(()=>rows.value.filter(x=>{
+ if(filter.value==='全部')return true
+ if(filter.value==='待处理'||filter.value==='未读')return alertRow(x)
+ return filter.value==='请假'?!!x.starts:!x.starts
+}))
 const count=computed(()=>rows.value.filter(alertRow).length)
 let timer:number,version=0
 async function load(){
@@ -62,8 +68,12 @@ defineExpose({count,leaves:computed(()=>rows.value.filter(x=>alertRow(x)&&x.star
   <button class="primary" :disabled="busy||!body.trim()||!choices.length">{{parent?'提交请假申请':'发送给老师'}}</button>
  </form>
  <p role="status">{{notice}}</p>
- <p v-if="!rows.length&&!error">暂无消息</p>
- <article v-for="x in rows" :key="x.id">
+ <h4 v-if="!teacher">{{parent?'请假记录':'我的提问'}}</h4>
+ <div v-if="teacher||rows.length" class="segments"  aria-label="消息筛选">
+  <button v-for="f in teacher?['全部','待处理','提问','请假']:['全部','未读']" :key="f" :aria-pressed="filter===f" @click="filter=f">{{f}}</button>
+ </div>
+ <p v-if="!visible.length&&!error" class="empty">{{parent?'暂无请假记录':'暂无消息'}}</p>
+ <article v-for="x in visible" :key="x.id">
   <div class="line"><strong>{{x.student}} · {{x.starts?'请假':'提问'}}</strong><span :class="{hot:alertRow(x)}">{{status[x.status]}}</span></div>
   <small>{{new Date(x.created).toLocaleString('zh-CN')}} {{x.teacher?' · '+x.teacher:''}}</small>
   <p v-if="x.starts">{{x.starts}} 至 {{x.ends}}</p>

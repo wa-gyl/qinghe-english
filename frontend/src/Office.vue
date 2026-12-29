@@ -113,7 +113,7 @@ defineExpose({overview,applications:computed(()=>[...pending.value,...requests.v
 </script>
 <template>
 <div class="office">
-<h3>教务管理</h3>
+
 <div v-if="notice" role="status" @click="notice=''">{{notice}}　×</div>
 <fieldset :disabled="busy">
 <section v-if="admin" v-show="page==='enroll'" id="enroll">
@@ -173,6 +173,7 @@ defineExpose({overview,applications:computed(()=>[...pending.value,...requests.v
 <div class="directory">
 <p v-if="!matches.length">未找到匹配的本机构账号，请核对登录账号和筛选条件。</p>
 <div v-for="x in matches" :key="x.id" class="account">
+<span class="monogram" :class="x.role" aria-hidden="true">{{x.name[0]}}</span>
 <div><strong>{{x.name}}</strong> · {{x.login}}<br><span>{{roleNames[x.role]}} · <span :class="{attention:!x.active||x.warning}">{{status(x)}}</span></span></div>
 <button v-if="x.approval==='pending'" @click="decide('teachers/'+x.id,true)">通过审核</button>
 <button v-else-if="x.active" @click="emit('visit','operations');$nextTick(()=>ops?.selectUser(x.id))" >前往重置密码</button>
@@ -230,7 +231,9 @@ defineExpose({overview,applications:computed(()=>[...pending.value,...requests.v
 <input type="date" v-model="date">
 <button :disabled="!date||!lesson" @click="perform(()=>api(base+'/progress/'+lesson+'?taught='+date,{},'PUT'),'进度已登记')">确认授课日期</button>
 </template>
-<p v-for="l in progress">{{l.book}} · {{l.edition}} · {{l.unit}} · {{l.title}}　<small>{{l.taught||'未授课'}}</small></p>
+<div class="lessonLog" v-for="l in progress" :key="l.id">
+<span :class="{taught:l.taught}">{{l.taught||'未授课'}}</span>
+<div><strong>{{l.unit}} · {{l.title}}</strong><p>{{l.book}} · {{l.edition}}</p></div></div>
 </section>
 </fieldset></div>
 </template>
