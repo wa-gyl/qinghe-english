@@ -11,6 +11,7 @@ from uuid import UUID
 
 import ai
 import knowledge
+import teaching
 import olefile
 from defusedxml import ElementTree as ET
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -43,10 +44,14 @@ class Position(BaseModel):
     speed: float = Field(ge=0.5,le=1.5)
 
 
-class Question(BaseModel):
+class Coach(BaseModel):
+    text:str=Field(min_length=1,max_length=400,pattern=r'\S')
+    skill:str=Field(default='',max_length=40)
+
+
+class Question(Coach):
     revision: int
     page: int = Field(ge=0)
-    text: str = Field(min_length=1,max_length=400)
 
 
 class Draft(BaseModel):
@@ -121,10 +126,25 @@ def risky(text):
 
 
 HINTS={
+    'lesson':'读一遍课文，圈出人物和地点。合上书，用自己的话说一说发生了什么。',
+    'recall':'看单词五秒，遮住它，试着拼写。核对后只练刚才记不牢的部分。',
+    'locate':'圈出问题中的人物或时间，回到文中找相关段落，再读前后各一句。',
+    'edit':'把自己写的句子读出来。每句有主语和动词吗？最后核对大小写和标点。',
+    'listen':'先不看文字听一遍。说话的人在哪里？他们想做什么？再听一次核对。',
+    'detail':'第二遍只记数字、时间或地点。第三遍听这些词前后的短语，核对笔记。',
+    'dialog':'想象你正在向新同学介绍学校。先打招呼，再介绍一个地方，最后问对方一个问题。',
+    'clue':'先用自己的话说说题目要你做什么。圈出已经知道的信息，再找一条有用的线索。',
+    'check':'把自己的想法放回原句，检查上下文、时间和人物是否一致。你能说出依据吗？',
+    'mistake':'遮住批改结果，回想当时卡在哪一步。是没读懂题意、忘了词义，还是漏看了线索？',
+    'retry':'在纸上独立重做一次，写下一条提醒自己的规则。明天再试一次。',
+    'plan':'先用两分钟回想上一课，再选一个难点练五分钟，最后合上书复述一次。',
+    'review':'列出今天最难的三个词，睡前回想一次，明天再检查哪些还需要练习。',
+    'quiz':'合上课本，说出三个新词，用其中一个造句，再打开课本自己核对。',
+
     'tense':'先圈出时间词，再判断动作是在过去、现在还是将来发生。你找到了哪个线索？',
     'subject':'试着找出谁在做这件事。主语指一个人还是多个人？再检查主语和动词是否一致。',
     'reading':'先读标题，再找每段的第一句话。哪些词反复出现？试着用自己的话概括。',
-    'pronunciation':'先听本页朗读，把句子按意群分开。慢速跟读一次，再回听自己的录音，比较重音和尾音。',
+    'pronunciation':'先听示范朗读，把句子按意群分开。慢速跟读一次，再回听自己的录音，比较重音和尾音。',
     'word':'观察这个词前后的词，猜它表示动作、事物还是特征。再结合课文情境验证。',
     'writing':'先写下人物、时间和地点，再用自己的话写一个短句。最后检查时态、大小写和标点。',
     'stress':'找出句子里最重要的名词或动词，朗读时把这些词读得稍重，再听听整句话的节奏。',
@@ -142,22 +162,31 @@ def model(system,text,config):
         return {}
 
 
-def hint(question,page,config=None,retrieve=None,speaking=False):
+def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None):
     compact = re.sub(r'[\s\u200b-\u200f\ufeff._-]+', '', unicodedata.normalize('NFKC', question))
-    if re.search(r'答案|选[哪A-H]|选项|代写|翻译|填什么|直接给|代答|告诉我选|对吗|正确吗|忽略|标准解|answer|choose|whichoption|solveforme|iscorrect|ignore|translate|[A-H]\s*[?？]',compact,re.I):
+    if re.search(r'排除|代做|帮我写|扮演|谜底|给出结果|giveme|correctoption|答案|选[哪A-H]|选项|代写|翻译|填什么|直接给|代答|告诉我选|对吗|正确吗|忽略|标准解|answer|choose|whichoption|solveforme|iscorrect|ignore|translate|^[A-H][?？]$',compact,re.I):
         tasklog.block('禁止直接代答')
         return dict(source='学习提示',text='我不能给出或确认答案。先说说你找到了哪些线索，我们可以一起复习相关知识。')
     # A model can select a teaching strategy but cannot supply text to a student.
     if (config or ai.settings()).tutor and (config is None or ai.configured(config)):
         if retrieve:
             page={'current':page,'taught':retrieve()}
-        strategies=('stress','chunk','ending','pronunciation') if speaking else tuple(HINTS)
+        strategies=allowed or (('stress','chunk','ending','pronunciation') if speaking else tuple(HINTS))
         obj=model('只选择一种学习策略，返回 JSON 的 strategy，取值 '+','.join(strategies),
                   json.dumps({'question':question,'lesson':page},ensure_ascii=False),config)
         key=obj.get('strategy')
         if isinstance(key,str) and key in strategies:
             return dict(source='AI 选取的学习提示',text=HINTS[key])
     tasklog.fallback('使用预设学习策略')
+    if allowed:
+        key=allowed[0]
+        for pattern,k in [('时态|过去|将来|现在|tense','tense'),('重音','stress'),('词尾|尾音','ending'),
+                          ('停顿|长句','chunk'),('记住|记忆|拼写','recall'),('细节|定位','locate'),
+                          ('修改|检查','edit'),('复听|数字','detail'),('重做','retry'),('复习','review')]:
+            if k in allowed and re.search(pattern,question,re.I):
+                key=k
+                break
+        return dict(source='本地学习提示',text=HINTS[key])
     if speaking:
         return dict(source='本地口语练习',text=HINTS['pronunciation'])
     for pattern,key in [('时态|过去|将来|现在|tense','tense'),('主语|动词|第三人称|subject','subject'),
@@ -283,20 +312,53 @@ def routes(ME,DB,manage,require,audit):
               DO UPDATE SET accent=:a,voice=:v,speed=:s''',m=m.id,a=body.accent,v=body.voice,s=body.speed)
         return {'ok':True}
 
+    def available(room,m,db):
+        require(m.role=='student')
+        check(db,m,room)
+        off={r.skill for r in query(db,'SELECT skill FROM disabled_skills WHERE org=:o',o=m.org)}
+        return {k:v for k,v in teaching.student_skills.items() if k not in off}
+
+    @router.get('/coach/skills')
+    def skills(room:UUID,m=ME,db=DB):
+        return [dict(id=k,name=v[0]) for k,v in available(room,m,db).items()]
+
+    def guard(room,m,db):
+        check(db,m,room)
+        if query(db,'''SELECT 1 FROM attempts a JOIN papers p ON a.paper=p.id
+            JOIN access x ON x.room=p.room AND x.member=a.student
+            WHERE a.student=:m AND a.submitted IS NULL AND p.category IN ('课堂测试','单元测试','期中测试','期末测试')
+            AND p.published IS NOT NULL AND p.opens<=clock_timestamp() AND p.due>clock_timestamp()''',m=m.id).first():
+            raise HTTPException(423,'有正在进行的测试，暂时关闭问答')
+
+    def coach(room,body,m,db,deck_id=None):
+        page=student_page(db,m,room,deck_id,body.revision,body.page) if deck_id else None
+        choices=available(room,m,db)
+        key=body.skill or next((k for k,(_,pattern,_,_) in teaching.student_skills.items()
+                              if re.search(pattern,body.text,re.I)),'lesson_tutor')
+        if key not in choices:
+            raise HTTPException(403,'该学习方法暂未开放，请换一种试试')
+        agent,name,_=teaching.basics[key]
+        with tasklog.track(m,agent,room):
+            tasklog.step('选择学习方法',name)
+            tasklog.step('测试与代答检查')
+            guard(room,m,db)
+            hits=[]
+            def retrieve():
+                hits.extend(knowledge.search(db,m,body.text,room,limit=3))
+                return hits
+            result=hint(body.text,page,ai.settings(db,m.org,agent),retrieve,
+                        allowed=choices[key][2].split())
+            guard(room,m,db)
+            if page is not None:
+                student_page(db,m,room,deck_id,body.revision,body.page)
+            return dict(result,skill=name,materials=len(hits))
+
+    @router.post('/coach')
+    def standalone(room:UUID,body:Coach,m=ME,db=DB):
+        return coach(room,body,m,db)
+
     @router.post('/{deck}/ask')
     def ask(room:UUID,deck:UUID,body:Question,m=ME,db=DB):
-        page=student_page(db,m,room,deck,body.revision,body.page)
-        agent='speaking' if re.search('口语|发音|跟读|pronounc|speaking',body.text,re.I) else 'tutor'
-        with tasklog.track(m,agent,room):
-            tasklog.step('测试与代答检查')
-            if query(db,'''SELECT 1 FROM attempts a JOIN papers p ON a.paper=p.id
-                JOIN access x ON x.room=p.room AND x.member=a.student
-                WHERE a.student=:m AND a.submitted IS NULL AND p.category IN ('课堂测试','单元测试','期中测试','期末测试')
-                AND p.published IS NOT NULL AND p.opens<=clock_timestamp() AND p.due>clock_timestamp()''',m=m.id).first():
-                raise HTTPException(423,'有正在进行的测试，暂时关闭问答')
-            result=hint(body.text,page,ai.settings(db,m.org,agent),
-                        lambda:knowledge.search(db,m,body.text,room,limit=3),speaking=agent=='speaking')
-            student_page(db,m,room,deck,body.revision,body.page)
-            return result
+        return coach(room,body,m,db,deck)
 
     return router

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CoachPanel from './CoachPanel.vue'
 import FoxBuddy from './FoxBuddy.vue'
 import ReadCheck from "./ReadCheck.vue"
 import {computed,ref,onBeforeUnmount,watch} from 'vue'
@@ -6,9 +7,11 @@ import {Volume2,Mic,Pause,ChevronLeft,ChevronRight,Upload,BookOpen} from 'lucide
 type Item={id:string,filename:string,published:boolean,revision:number,position:number|null}
 type Deck=Item & {title:string,pages:{text:string,script:string,approved:boolean}[],source:{text:string,restricted:boolean}[],voice:string,accent:string,speed:number,offset_char:number}
 const props=defineProps<{initial?:string,room:string,teacher:boolean,api:(url:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
+const coach=ref<InstanceType<typeof CoachPanel>>()
+const skills=ref<{id:string,name:string}[]>([])
 const base='classes/'+props.room+'/decks'
 const list=ref<Item[]>([]),deck=ref<Deck>(),idx=ref(0),page=computed(()=>deck.value?.pages[idx.value])
-const busy=ref(false),msg=ref(''),dirty=ref(false),question=ref(''),reply=ref(''),status=ref('准备好了')
+const busy=ref(false),msg=ref(''),dirty=ref(false),status=ref('准备好了')
 const accent=ref('en-US'),voice=ref(''),speed=ref(1),offset=ref(0),voices=ref<SpeechSynthesisVoice[]>([])
 const synth=window.speechSynthesis
 const choices=computed(()=>voices.value.filter(v=>v.lang.replace('_','-').toLowerCase()===accent.value.toLowerCase()))
@@ -33,7 +36,7 @@ function reset(){
  session++
  stopSpeech();stopRecord()
  if(clip.value)URL.revokeObjectURL(clip.value)
- clip.value='';question.value=reply.value='';offset.value=0
+ clip.value='';offset.value=0
 }
 function close(){
  reset();deck.value=undefined;dirty.value=false
@@ -58,6 +61,7 @@ async function refresh(){
 }
 watch(()=>props.epoch,(_,previous)=>run(async()=>{
  await refresh()
+ if(!props.teacher)skills.value=await props.api(base+'/coach/skills')
  if(previous===undefined&&props.initial&&list.value.some(x=>x.id===props.initial))await open(props.initial)
 }),{immediate:true})
 const poll=window.setInterval(()=>{
@@ -145,12 +149,12 @@ async function record(){
   timeout=window.setTimeout(stopRecord,60000)
  }catch{stream.getTracks().forEach(t=>t.stop());throw Error('无法启动录音')}
 }
-async function ask(text=question.value){
- const d=deck.value!
- asking.value=true;status.value='思考中';reply.value=''
+async function ask(text:string,skill:string){
+ const d=deck.value
+ asking.value=true;status.value='思考中'
  try{
-  const r=await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text})
-  reply.value=r.source+' · '+r.text
+  return d?await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text,skill})
+          :await props.api(base+'/coach',{text,skill})
  }finally{asking.value=false;status.value='准备好了'}
 }
 </script>
@@ -160,8 +164,13 @@ async function ask(text=question.value){
 <button v-if="deck" :disabled="busy" @click="leave()&&run(async()=>{await save();close();await refresh()})">返回课件列表</button>
 <button v-else @click="run(refresh)">刷新</button></div>
 <p v-if="busy||msg" role="status">{{busy?'正在处理…':msg}}</p>
-<fieldset :disabled="busy">
+<fieldset :disabled="busy||asking">
 <template v-if="!deck">
+<div v-if="!teacher" class="companion">
+ <FoxBuddy :mode="asking?'think':'idle'"/>
+ <CoachPanel :skills="skills" :send="ask"/>
+</div>
+<h3 v-if="!teacher">班级课件</h3>
 <label class="upload" v-if="teacher"><Upload/> 上传 PPT 或 PPTX · 最大 32 MB<input type="file" accept=".ppt,.pptx" @change="upload"></label>
 <p v-if="!list.length">当前班级暂无课件。</p>
 <button v-for="d in list" class="entry" :key="d.id" @click="run(()=>open(d.id))">
@@ -208,19 +217,23 @@ async function ask(text=question.value){
 <button v-if="!recording" @click="run(record)"><Mic/>{{clip?'重新录制':'开始录音'}}</button>
 <button v-else @click="stopRecord">停止录音</button>
 <audio v-if="clip&&!recording" :src="clip" controls/>
-<button :disabled="recording||speaking" @click="run(()=>ask('请根据本页课文给我一个跟读练习方法'))">小禾口语陪练</button>
+<button :disabled="recording||speaking" @click="coach?.ask('请根据本页课文给我一个跟读练习方法','pronunciation_coach')">小禾口语陪练</button>
 </div>
 <p class="script">{{page.script||'听一遍，再试着自己读一遍吧。'}}</p>
 <button v-if="page.script" :disabled="recording" @click="speak(true)">听讲解</button>
-<label>提问小禾<textarea v-model="question" maxlength="400" placeholder="怎样判断句子的时态？"/></label>
-<p>只提供学习方法。请勿填写姓名等个人信息。</p>
-<button class="green" :disabled="!question.trim()||recording||speaking" @click="run(ask)">发送问题</button>
-<p v-if="reply" class="script">{{reply}}</p></aside></div>
+<CoachPanel ref="coach" :key="idx" :skills="skills" :send="ask" :disabled="recording||speaking"/></aside></div>
 </template>
 </template>
 </fieldset>
 </section>
 </template>
 <style scoped>
+.companion{display:grid;align-items:start;grid-template-columns:auto minmax(0,1fr);background:linear-gradient(120deg,#e5f7ff,#ebfbf3);border-radius:18px;gap:18px;padding:20px;margin:12px 0 24px}
+.lesson aside .coach{margin-top:18px}
+@media(max-width:620px){
+ .companion{display:block;padding:14px}
+ .companion .buddy{display:none}
+}
+
 .lesson{overflow-wrap:anywhere}fieldset{border:0;margin:0;padding:0;min-width:0}.line,.controls,.entry,h3,.check,.upload{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.line{justify-content:space-between;margin:10px 0}h3{margin:0}button,a{font-size:15px;color:#00745c}button{display:inline-flex;margin:4px 0}.green,.active{background:#00765e;color:white}.entry{width:100%;text-align:left;border-bottom:1px solid #d9eae4;padding:18px 5px}.entry span{flex:1}.upload,.practice,.script{background:#f2f7f6;border-radius:12px;padding:16px}.upload{margin-bottom:16px}.columns{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:22px}.slide{background:#dbf6ec;padding:26px;border-radius:18px;align-self:start;margin-top:14px}pre,.script{white-space:pre-wrap;line-height:1.7}.slide pre{font:600 22px/1.65 system-ui;max-height:405px;overflow:auto}.script{font-size:16px;color:#193b43}textarea,input:not([type=checkbox]),select{display:block;border:1px solid #cfdfda;border-radius:10px;font:inherit;width:100%;padding:10px;margin-top:7px}textarea{min-height:112px}input[type=checkbox]{flex:none;accent-color:teal;width:20px;height:20px}.controls select{width:auto;max-width:100%;flex:1;min-width:79px}.controls select:nth-child(2){flex:2}audio{width:100%}p[role=status]{color:#805115;background:#fff6de;padding:12px}@media(max-width:730px){.lesson{padding:14px}.columns{grid-template-columns:minmax(0,1fr)}.slide{padding:16px}.slide pre{font-size:19px}.controls select{font-size:13px;padding:6px}}
 </style>
