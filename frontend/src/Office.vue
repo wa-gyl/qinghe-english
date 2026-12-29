@@ -7,6 +7,7 @@ const emit=defineEmits(['reload','visit'])
 const admin=props.me.role==='admin',teacher=props.me.role==='teacher'
 const base='classes/'+props.room
 const rights=computed(()=>props.me.rooms.find(x=>x.id===props.room)?.permissions??[])
+const overview=ref<{id:string,name:string,lessons:number,taught:number,unit:string,teachers:string}[]>([])
 const pending=ref<Row[]>([]),requests=ref<Row[]>([]),progress=ref<Row[]>([]),books=ref<Row[]>([])
 const txt=ref(''),created=ref<Row[]>([]),roomName=ref(''),targetRoom=ref(''),childLogin=ref(''),childName=ref('')
 const available=ref<Row[]>([]),waiting=computed(()=>requests.value.some(x=>x.status==='pending'))
@@ -35,6 +36,7 @@ function find(login:string){
 const states:Record<string,string>={pending:'待审批',approved:'已通过',rejected:'已拒绝'}
 async function load(){
  const data=await props.api('office')
+ overview.value=data.overview
  available.value=data.available;requests.value=data.requests;pending.value=data.pending;accounts.value=data.accounts
  if(props.room)progress.value=await props.api(base+'/progress')
  if(teacher)books.value=await props.api('books')
@@ -107,7 +109,7 @@ async function addBook(){
 function decide(path:string,approve:boolean){
  perform(()=>props.api(path,{approve},'PATCH'),'已处理',true)
 }
-defineExpose({reviews:computed(()=>pending.value.length+requests.value.filter(x=>x.status==='pending').length)})
+defineExpose({overview,applications:computed(()=>[...pending.value,...requests.value.filter(x=>x.status==='pending')]),reviews:computed(()=>pending.value.length+requests.value.filter(x=>x.status==='pending').length)})
 </script>
 <template>
 <div class="office">

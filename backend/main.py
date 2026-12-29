@@ -438,7 +438,18 @@ def decide(key:str,body:Decision,m=ME,db=DB):
 def office(m=ME,db=DB):
     accounts=[]
     pending=[]
+    overview=[]
     if m.role=='admin':
+        overview=query(db,'''SELECT c.id,c.name,count(l.id) lessons,count(p.taught) taught,
+            (array_agg(l.unit ORDER BY p.taught DESC NULLS LAST,l.position DESC)
+              FILTER (WHERE p.taught IS NOT NULL))[1] AS unit,
+            (SELECT string_agg(u.name,'、' ORDER BY u.name) FROM access a
+             JOIN members x ON x.id=a.member JOIN users u ON u.id=x.account
+             WHERE a.room=c.id AND a.role='teacher' AND x.active) AS teachers
+            FROM classes c LEFT JOIN class_books cb ON cb.room=c.id
+            LEFT JOIN lessons l ON l.book=cb.book
+            LEFT JOIN progress p ON p.room=c.id AND p.lesson=l.id
+            WHERE c.org=:o GROUP BY c.id ORDER BY c.name''',o=m.org).all()
         accounts=query(db,"""SELECT x.id,u.name,u.login,x.role,x.approval,x.active,
             CASE WHEN u.reset_until<=now() THEN '临时密码已过期'
                  WHEN u.reset_until IS NOT NULL THEN '需用临时密码改密'
@@ -458,7 +469,7 @@ def office(m=ME,db=DB):
             AND NOT EXISTS(SELECT 1 FROM access WHERE member=:m AND room=c.id)
             AND NOT EXISTS(SELECT 1 FROM invites WHERE applicant=:m AND room=c.id AND status='pending')
             ORDER BY name""",o=m.org,m=m.id).all()
-    return dict(available=available,pending=pending,requests=requests,accounts=accounts)
+    return dict(available=available,pending=pending,requests=requests,accounts=accounts,overview=overview)
 
 class Lesson(BaseModel):
     unit:Name

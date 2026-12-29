@@ -43,7 +43,7 @@ async function send(action:string,row?:Row){
  }catch(e){notice.value=(e as Error).message}
  finally{await load();busy.value=false}
 }
-defineExpose({count})
+defineExpose({count,leaves:computed(()=>rows.value.filter(x=>alertRow(x)&&x.starts).length)})
 </script>
 <template>
 <details open class="inbox">

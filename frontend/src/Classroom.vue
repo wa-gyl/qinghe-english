@@ -4,7 +4,7 @@ import {computed,ref,onBeforeUnmount,watch} from 'vue'
 import {Volume2,Mic,Pause,ChevronLeft,ChevronRight,Upload,BookOpen} from 'lucide-vue-next'
 type Item={id:string,filename:string,published:boolean,revision:number,position:number|null}
 type Deck=Item & {title:string,pages:{text:string,script:string,approved:boolean}[],source:{text:string,restricted:boolean}[],voice:string,accent:string,speed:number,offset_char:number}
-const props=defineProps<{room:string,teacher:boolean,api:(url:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
+const props=defineProps<{initial?:string,room:string,teacher:boolean,api:(url:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
 const base='classes/'+props.room+'/decks'
 const list=ref<Item[]>([]),deck=ref<Deck>(),idx=ref(0),page=computed(()=>deck.value?.pages[idx.value])
 const busy=ref(false),msg=ref(''),dirty=ref(false),question=ref(''),reply=ref(''),status=ref('准备好了')
@@ -55,7 +55,10 @@ async function refresh(){
   close();msg.value='课件已更新或撤回，请重新选择。'
  }
 }
-watch(()=>props.epoch,()=>run(refresh),{immediate:true})
+watch(()=>props.epoch,(_,previous)=>run(async()=>{
+ await refresh()
+ if(previous===undefined&&props.initial&&list.value.some(x=>x.id===props.initial))await open(props.initial)
+}),{immediate:true})
 const poll=window.setInterval(()=>{
  if(!props.teacher&&deck.value&&!busy.value)refresh().catch(()=>{close();msg.value='暂时无法核验权限，请重新打开。'})
 },15000)

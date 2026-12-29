@@ -152,6 +152,10 @@ function open(p:Item){
  specialties.value=[];topic.value=''
  resetChecks()
  task(async()=>{
+  if(!props.teacher&&dirty.value){
+   await flush()
+   if(dirty.value)return
+  }
   const v=await props.api(base+'/'+p.id)
   if(props.teacher){
    v.questions.forEach((q:Q,i:number)=>q.key=v.keys[i])
@@ -245,7 +249,14 @@ function author(mode:'generate'|'import'){
  if(!id.value)start()
  nextTick(()=>editor.value?.querySelector<HTMLElement>(mode==='generate'?'aside textarea':'aside input[type=file]')?.focus())
 }
-defineExpose({items,author,canLeave:()=>!dirty.value||confirm('有未保存的内容，确定离开？')})
+function fromHome(key:string){
+ if(busy.value||id.value===key)return
+ if(props.teacher&&dirty.value&&!confirm('放弃尚未保存的作业修改？'))return false
+ if(key==='new'){start();dirty.value=false;return}
+ const item=items.value.find(x=>x.id===key)
+ if(item)open(item)
+}
+defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未保存的内容，确定离开？')})
 </script>
 <template>
 <section class="papers">
