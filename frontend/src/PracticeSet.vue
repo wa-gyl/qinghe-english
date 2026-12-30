@@ -2,7 +2,7 @@
 import {computed,onBeforeUnmount,ref} from 'vue'
 import {Sparkles,Volume2} from 'lucide-vue-next'
 type Item={stem:string,options:string[],audio:string|null}
-type SetData={id:string,focus:string,source:string,items:Item[]}
+type SetData={approach?:string,id:string,focus:string,source:string,items:Item[]}
 const props=defineProps<{assigned?:string,base:string,topic:string,days:number,api:(path:string,body?:object)=>Promise<any>}>()
 const emit=defineEmits<{finished:[],closed:[]}>()
 const drill=ref<SetData>(),choices=ref<number[]>([]),scores=ref<boolean[]>(),busy=ref(false),error=ref('')
@@ -43,7 +43,7 @@ onBeforeUnmount(()=>{if(playing)speechSynthesis.cancel()})
  <button v-if="!drill" :disabled="busy" class="launch" @click="act()"><Sparkles/>{{busy?'准备中…':'专项练习 · 3 题'}}</button>
  <template v-else>
   <div class="head"><b>{{drill.focus}}{{['听力','阅读','写作','语法','口语','词汇'].includes(drill.focus)?'基础练习':''}}</b>
-   <small>{{drill.source}}</small><button :disabled="busy" @click="closeSet">收起</button></div>
+   <small>{{drill.source}}{{drill.approach?' · '+drill.approach:''}}</small><button :disabled="busy" @click="closeSet">收起</button></div>
   <fieldset v-for="(item,i) in drill.items" :key="i" :disabled="busy||!!scores">
    <legend>{{i+1}}. {{item.stem}}</legend>
    <button v-if="item.audio" @click="listen(item.audio)"><Volume2/>听句子</button>

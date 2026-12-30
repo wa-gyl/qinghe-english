@@ -1,6 +1,7 @@
 import tailored
 import tasklog
 import practice
+import revision
 import io
 import json
 from collections import defaultdict
@@ -414,7 +415,7 @@ def routes(ME,DB,manage,require,audit):
             key=ids[t['skill'],t['name']]
             t.update(id=key,missed=lost[key],affected=len(affected[key]),practice=progress.get(key),
                      guidance=PRACTICE[SKILLS.index(t['skill'])])
-        data.update(errors=errors,untagged=untagged)
+        data.update(errors=errors,untagged=untagged,review=revision.plan(db,room,student))
         return data
 
     @router.post('/practice/{topic}')

@@ -120,11 +120,25 @@ def start(db,m,room,topic,require):
         focus,source=focus_for(db,m,topic)
         authorize(db,m,room,require)
         previous=query(db,"""SELECT items,scores FROM practice_runs WHERE room=:r AND student=:s
-                 AND topic=:t AND focus=:f AND finished IS NOT NULL ORDER BY finished DESC LIMIT 1""",
-                 r=room,s=m.id,t=topic['id'],f=focus).first()
-        seen={item['stem']:ok for item,ok in zip(previous['items'],previous.scores)} if previous else {}
+                 AND topic=:t AND focus=:f AND finished IS NOT NULL ORDER BY finished DESC,id LIMIT 5""",
+                 r=room,s=m.id,t=topic['id'],f=focus).all()
+        # Revisit unresolved errors, then unseen examples, then older successes.
+        latest={}
+        misses={}
+        for age,run in enumerate(previous):
+            for item,ok in zip(run['items'],run.scores):
+                stem=item['stem']
+                latest.setdefault(stem,(age,ok))
+                misses[stem]=misses.get(stem,0)+int(not ok)
+        def priority(item):
+            stem=item[0]
+            if stem not in latest:
+                return (1,0,0)
+            age,ok=latest[stem]
+            return (2,-age,-misses[stem]) if ok else (0,-misses[stem],age)
         bank=random.sample(BANK[focus],len(BANK[focus]))
-        bank.sort(key=lambda item: 1 if item[0] not in seen else 2 if seen[item[0]] else 0)
+        bank.sort(key=priority)
+        approach='优先复练易错题' if any(not ok for _,ok in latest.values()) else '换题巩固' if previous else '首次练习'
         items=[]
         for stem,right,b,c,*audio in bank[:3]:
             options=random.sample([right,b,c],3)
@@ -132,7 +146,7 @@ def start(db,m,room,topic,require):
         key=uuid4()
         query(db,"""INSERT INTO practice_runs(id,room,student,topic,focus,items)
                      VALUES(:id,:r,:s,:t,:f,CAST(:items AS jsonb))""",id=key,r=room,s=m.id,t=topic['id'],f=focus,items=json.dumps(items))
-        return dict(id=key,focus=focus,source=source,items=[{k:v for k,v in x.items() if k!='key'} for x in items])
+        return dict(id=key,focus=focus,source=source,approach=approach,items=[{k:v for k,v in x.items() if k!='key'} for x in items])
 
 
 def submit(db,m,room,key,answers,require):

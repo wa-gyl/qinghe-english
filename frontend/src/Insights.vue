@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import PracticeSet from './PracticeSet.vue'
+import ReviewPlan,{type ReviewTopic} from './ReviewPlan.vue'
 import {ref,computed,watch} from 'vue'
 import {ChartNoAxesCombined,Download,Sparkles} from 'lucide-vue-next'
 type Metric={name:string,skill:string,rate:number|null,n:number,status:string}
 type Point=Metric & {id:string,missed:number,affected:number,guidance:string,practice?:{rounds:number,attempted:number,passed:number,learners:number}}
 type Entry={title:string,category:string,opens:string,assigned:number,submitted:number,graded:number,average:number|null,correct?:(number|null)[]}
-type Report={name:string,room:string,period:string,scope:string,completion:number|null,accuracy:number|null,average:number|null,submitted:number,assigned:number,graded:number,skills:Metric[],errors:number,untagged:number,topics:Point[],trend:Entry[],tip:string,lessons:{lesson:string,unit:string,book:string,title:string,completed:string|null}[]}
+type Report={review:ReviewTopic[],group:boolean,name:string,room:string,period:string,scope:string,completion:number|null,accuracy:number|null,average:number|null,submitted:number,assigned:number,graded:number,skills:Metric[],errors:number,untagged:number,topics:Point[],trend:Entry[],tip:string,lessons:{lesson:string,unit:string,book:string,title:string,completed:string|null}[]}
 type Catalog={topics:{name:string,skill:string,id:string,mine:boolean,archived:boolean}[],papers:{id:string,title:string,published:string|null,questions:{stem:string}[]}[],tags:{paper:string,position:number,topic:string}[]}
 const props=defineProps<{room:string,role:string,uid:string,members:{member?:string,name:string,role:string}[],rights:string[],epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
 const base='classes/'+props.room+'/insights'
@@ -23,7 +23,7 @@ const priority=computed(()=>data.value?.topics.filter(t=>t.status==='重点复�
 async function refreshPractice(){
  const current=data.value
  const result=await props.api(base+search.value)
- if(current&&current===data.value)current.topics=result.topics
+ if(current&&current===data.value){current.topics=result.topics;current.review=result.review}
 }
 const chart=computed(()=>data.value?.trend.filter(t=>t.average!==null).slice(-10)??[])
 const coords=computed(()=>chart.value.map((r,i)=>({x:chart.value.length===1?250:28+444*i/(chart.value.length-1),y:124-Number(r.average)})))
@@ -98,6 +98,7 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 <div>平均分<b>{{data.average??'—'}}</b><small>百分制 · {{data.graded}} 份</small></div>
 <div>满分题占比<b>{{percent(data.accuracy)}}</b><small>按有效作答统计</small></div>
 </div>
+<ReviewPlan v-if="data.review.length" :key="target" :base="base" :api="api" :role="role" :group="data.group" :items="data.review" @finished="run(refreshPractice)"/>
 <div class="focus">
  <b>{{teacher?(target?'个人讲评建议':'班级讲评重点'):role==='parent'?'陪孩子复习':'小禾复习建议'}}</b>
  <p>{{data.errors}} 次失分 · {{priority.length}} 个重点复习知识点</p>
@@ -131,7 +132,7 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
   <small>{{t.n}} 次作答 · {{t.missed}} 次失分<template v-if="teacher&&!target"> · 涉及 {{t.affected}} 人</template></small>
   <p v-if="t.practice">专项练习 · {{t.practice.rounds}} 组 · 答对 {{t.practice.passed}} / {{t.practice.attempted}}<template v-if="teacher&&!target"> · {{t.practice.learners}} 人参与</template></p>
   <p v-else-if="t.missed">{{role==='parent'?'可以陪孩子一起练习。':t.guidance+'。'}}</p>
-  <PracticeSet v-if="role==='student'&&t.missed" :base="base" :topic="t.id" :api="api" :days="days" @finished="run(refreshPractice)"/>
+
  </section>
 </div>
 <div class="split">

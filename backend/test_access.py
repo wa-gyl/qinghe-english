@@ -1152,7 +1152,18 @@ def test_personal_practice(db,monkeypatch):
     start=path+'/practice/'+tag
     assert s.post(start).status_code==403
     assert not p.get(person).json()['topics']
+    assert not t.get(path).json()['review']
     assert t.post(grade+'/release?version=1').is_success
+    query(db,"UPDATE marks SET released=clock_timestamp()-interval '32 days' WHERE paper=:p",p=key)
+    query(db,"UPDATE papers SET opens=clock_timestamp()-interval '33 days' WHERE id=:p",p=key)
+    for who in (s,p,t):
+        report=who.get(person).json()
+        assert not report['topics'] and report['review'][0]['ready']
+        assert report['review'][0]['lost']==4 and report['review'][0]['level']==0
+        assert 'hidden' not in str(report['review'])
+    assert t.get(path).json()['review'][0]['ready']==1
+    assert other.get(person).status_code==403
+    query(db,"UPDATE papers SET opens=:n WHERE id=:p",p=key,n=now)
     assert s.get(base+'/grading/answers').json()==[]
     assert t.put(base+'/grading/'+key+'/visibility?visible=true').is_success
     assert s.get(base+'/grading/answers').json()[0]['tags'][0]['id']==tag
@@ -1174,7 +1185,11 @@ def test_personal_practice(db,monkeypatch):
     answer[0]=(answer[0]+1)%3
     assert s.post(submit,json=dict(answers=answer)).json()['scores']==[False,True,True]
     assert s.post(submit,json=dict(answers=answer)).status_code==409
-    assert s.post(start).json()['items'][0]['stem']==items[0]['stem']
+    retry=s.post(start).json()
+    assert retry['items'][0]['stem']==items[0]['stem'] and '易错' in retry['approach']
+    state=p.get(person).json()['review'][0]
+    assert state['level']==1 and state['mistakes']==1 and not state['ready']
+    assert state['last']==2 and state['passed']==0
     for c in (t,p,s):
         report=c.get(person).json()
         assert report['errors']==5 and report['untagged']==1
@@ -1688,3 +1703,23 @@ def test_learning_compression():
     assert classroom.repeated(dict(explanation=summary[0]['note']),[],summary)
     assert not classroom.repeated(dict(explanation='换一个新的场景'),[],summary)
     assert classroom.unpack_turns(classroom.pack_turns('a/b/c/paper/id/0',turns),'a/b/c/paper/id/0')[1]==[]
+
+
+def test_spaced_review():
+    from datetime import date,timedelta
+    from revision import schedule
+    start=date(2026,1,1)
+    def day(n):
+        return start+timedelta(days=n)
+    assert schedule(start,[],day(1))['ready']
+    assert schedule(start,[(start,3)],start)['passed']==0
+    rounds=[]
+    for i,n in enumerate([1,4,11,25,55],1):
+        rounds.extend([(day(n),3),(day(n),3)])
+        state=schedule(start,rounds,day(n))
+        assert state['passed']==i and not state['ready']
+        assert state['level']==(3 if i==5 else 2)
+    assert state['due'] is None
+    reset=schedule(start,rounds+[(day(60),1),(day(60),3)],day(61))
+    assert reset['ready'] and reset['passed']==0 and reset['due']==day(61)
+    assert schedule(start,[(day(6),3)],day(7))['due']==day(9)

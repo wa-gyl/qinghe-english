@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type {ReviewTopic} from './ReviewPlan.vue'
 import PracticeSet from './PracticeSet.vue'
 import {ref,watch,computed} from 'vue'
 import {ClipboardCheck} from 'lucide-vue-next'
@@ -7,7 +8,7 @@ type Q={stem:string,options:string[],points:number,kind:string}
 type Paper={tags:{position:number,id:string,name:string,skill:string}[],id:string,title:string,questions:Q[],answers:Record<number,string>,keys:string[],scores:number[]|null}
 type Review=Paper & {automatic:(number|null)[],history:{scores:number[],version:number,total:number,note:string,created:string}[],photos:{id:string,question:number}[]}
 const emit=defineEmits<{practiced:[]}>()
-const props=defineProps<{room:string,roomName:string,role:string,rights:string[],api:(path:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
+const props=defineProps<{schedule?:ReviewTopic[],room:string,roomName:string,role:string,rights:string[],api:(path:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
 const base='classes/'+props.room+'/grading'
 const rows=ref<Row[]>([]),papers=ref<Paper[]>([]),selected=ref<Row>(),detail=ref<Review>()
 const scores=ref<(number|string|null)[]>([]),note=ref(''),busy=ref(false),msg=ref(''),wrong=ref(true)
@@ -51,7 +52,13 @@ async function run(fn:()=>Promise<void>){
  busy.value=true;msg.value=''
  try{await fn()}catch(e){msg.value=(e as Error).message}finally{busy.value=false}
 }
-const topic=ref(''),pendingOnly=ref(false)
+const topic=ref(''),pendingOnly=ref(false),dueOnly=ref(false)
+const reviews=computed(()=>new Map(props.schedule?.map(t=>[t.id,t])))
+function reviewLabel(id:string){
+ const item=reviews.value.get(id)
+ if(!item)return ''
+ return (item.lost>1?' · 累计失分 '+item.lost+' 次':'')+' · '+(item.ready?'今天复习':item.due?'下次 '+item.due:'已完成')+' · '+item.passed+'/5 轮'
+}
 const corrections=ref<{paper:string,position:number,content:string,created:string}[]>([])
 const notes=ref<Record<string,string>>({})
 const correctionURL='classes/'+props.room+'/insights/corrections'
@@ -61,7 +68,7 @@ async function correct(id:string,i:number){
  corrections.value.unshift(record);notes.value[key]='';msg.value='复习记录已保存，原成绩不变'
 }
 async function load(){
- topic.value='';rows.value=[];papers.value=[]
+ dueOnly.value=false;topic.value='';rows.value=[];papers.value=[]
  rows.value=await props.api(base)
  if(props.role==='student'){
   assigned.value=await props.api(insight+'/assigned')
@@ -106,7 +113,7 @@ const tags=computed(()=>new Map(mistakes.value.flatMap(x=>x.tags.map(t=>[t.id,t.
 function revised(p:Paper,i:number){return corrections.value.some(c=>c.paper===p.id&&c.position===i)}
 function visible(p:Paper,i:number){
  return !wrong.value||!!(p.scores&&p.scores[i]<p.questions[i].points&&(!pendingOnly.value||!revised(p,i))
-   &&(!topic.value||p.tags.some(t=>t.position===i&&t.id===topic.value)))
+   &&((!topic.value&&!dueOnly.value)||p.tags.some(t=>t.position===i&&(!topic.value||t.id===topic.value)&&(!dueOnly.value||reviews.value.get(t.id)?.ready))))
 }
 defineExpose({rows})
 </script>
@@ -181,6 +188,7 @@ defineExpose({rows})
 <div v-if="wrong&&mistakes.length" class="notebook">
  <b>共 {{mistakes.length}} 题 · {{mistakes.filter(x=>!revised(x.p,x.i)).length}} 题待订正</b>
  <select v-model="topic" aria-label="按知识点筛选"><option value="">全部知识点</option><option v-for="[id,name] in tags" :value="id">{{name}}</option></select>
+ <button v-if="schedule?.length" :aria-pressed="dueOnly" @click="dueOnly=!dueOnly">{{dueOnly?'不限复习日期':'只看到期知识点'}}</button>
  <button :aria-pressed="pendingOnly" @click="pendingOnly=!pendingOnly">{{pendingOnly?'显示全部':'只看待订正'}}</button>
 </div>
 <p v-if="wrong&&papers.length&&!mistakes.some(x=>visible(x.p,x.i))">当前没有符合条件的错题。</p>
@@ -194,8 +202,8 @@ defineExpose({rows})
 <div v-if="wrong">
 <b>{{revised(p,i)?'已订正':'待订正'}} · {{p.scores?.[i]}} / {{q.points}} 分</b>
 <div v-for="tag in p.tags.filter(t=>t.position===i)" :key="tag.id" class="tagPractice">
- <small>{{tag.skill}} · {{tag.name}}</small>
- <PracticeSet @finished="emit('practiced')" :base="'classes/'+room+'/insights'" :days="0" :topic="tag.id" :api="api"/>
+ <small>{{tag.skill}} · {{tag.name}}{{reviewLabel(tag.id)}}</small>
+ <PracticeSet @finished="dueOnly=false;emit('practiced')" :base="'classes/'+room+'/insights'" :days="0" :topic="tag.id" :api="api"/>
 </div>
 <p v-for="r in corrections.filter(x=>x.paper===p.id&&x.position===i)">{{new Date(r.created).toLocaleString()}} · {{r.content}}</p>
 <textarea v-model="notes[p.id+':'+i]" maxlength="1500" placeholder="写下订正答案或复习心得"/>
