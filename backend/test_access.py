@@ -1552,3 +1552,58 @@ def test_tutor_reconnect(monkeypatch):
         with pytest.raises(HTTPException) as error:
             ask()
         assert error.value.status_code==status and not replies
+
+
+def test_tutor_v2_practice(db,monkeypatch):
+    import ai,classroom,json,knowledge
+    queries=[]
+    def search(db,m,text,room,limit):
+        queries.append(text)
+        return []
+    monkeypatch.setattr(knowledge,'search',search)
+    student=client('student')
+    path='classes/'+student.get('me').json()['rooms'][0]['id']+'/decks/coach'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    quiz=dict(stem='How do you get to school?',options=['I take a bus.','I read a bus.','I eat a bus.'])
+    replies=iter([dict(explanation='把 take 和交通工具放在一起记。'),dict(quiz=quiz),
+                  dict(explanation='先找出描述出行的动作。'),dict(explanation=classroom.HINTS['recall']),
+                  dict(explanation='看看 read 后面的名词，它是能拿来阅读的东西吗？'),
+                  dict(explanation='把地点换成图书馆，试着自己说一句。')])
+    inputs=[]
+    def mock(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        inputs.append(json.loads(text))
+        return next(replies)
+    monkeypatch.setattr(classroom,'model',mock)
+    token=''
+    def ask(q):
+        nonlocal token
+        r=student.post(path,json=dict(text=q,conversation=token))
+        assert r.is_success,r.text
+        data=r.json()
+        token=data['conversation']
+        return data
+    ask('怎么记住单词？')
+    assert ask('来一道练习')['quiz']==quiz
+    assert ask('给我提示')['practice_hint']
+    assert 'read' in ask('我想试试：I read a bus.')['text']
+    assert inputs[-1]['practice']==dict(quiz=quiz,attempt='I read a bus.')
+    assert all(quiz['stem'] in query for query in queries[-2:])
+    assert inputs[-1]['history'][-1]['skill']=='vocabulary_trainer'
+    ask('下一步呢？')
+    assert 'practice' not in inputs[-1]
+    assert classroom.normalized_lesson('你发现了什么？')==classroom.normalized_lesson('你发现了什么!')
+
+
+def test_tutor_v2_routing():
+    import classroom
+    quiz=dict(stem='What happened last night?',options=['I read.','I sing.','I walk.'])
+    turns=[dict(skill='vocabulary_trainer',quiz=quiz)]
+    assert classroom.route_skill('我想试试：I read.','',turns)=='vocabulary_trainer'
+    assert classroom.route_skill('我想试试：I read.','',turns,True)=='homework_guide'
+    assert classroom.practice_context('B',turns,None)['attempt']=='I sing.'
+    assert not classroom.practice_context('B',[dict(turns[0],page=1)],dict(number=2))
+    assert not classroom.practice_context('怎么学语法',turns,None)
+    assert classroom.repeated(dict(explanation='新的讲解',examples=[dict(en='**Last** night!')]),
+                              [dict(examples=[dict(en='last night.')])])

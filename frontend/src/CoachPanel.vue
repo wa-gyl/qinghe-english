@@ -3,7 +3,7 @@ import {ref,nextTick,watch,onMounted,onBeforeUnmount,computed} from 'vue'
 import MarkdownIt from 'markdown-it'
 import {ArrowUp,ChevronLeft,History,SquarePen,Plus,Mic,Volume2,RotateCcw,Lightbulb,BookOpen,Ellipsis,Trash2,Pencil,Square,X,Headphones,House,Sparkles,Copy,RefreshCw} from 'lucide-vue-next'
 import FoxBuddy from './FoxBuddy.vue'
-type Reply={conversation?:string,source:string,text:string,follow_up?:string,reason?:string,citation?:number,blocked?:boolean,
+type Reply={practice_hint?:boolean,conversation?:string,source:string,text:string,follow_up?:string,reason?:string,citation?:number,blocked?:boolean,
  examples?:{en:string,zh:string}[],quiz?:{stem:string,options:string[]}}
 type Turn={question:string,page?:number,reply:Reply,picked?:number}
 type Thread={id:string,title:string}
@@ -15,7 +15,21 @@ const md=new MarkdownIt({html:false,breaks:true,linkify:false}).disable(['link',
 const question=ref(''),skill=ref(''),error=ref(''),pending=ref(false),waiting=ref('')
 const turns=ref<Turn[]>([]),log=ref<HTMLElement>(),field=ref<HTMLTextAreaElement>()
 const panel=ref(''),threads=ref<Thread[]>([]),thread=ref(''),remember=ref(false),saving=ref(false)
-const root=ref<HTMLElement>(),last=computed(()=>turns.value.at(-1))
+const root=ref<HTMLElement>()
+const practiceIndex=computed(()=>{
+ const end=turns.value.length-1
+ for(let i=end;i>=0&&i>end-6;i--){
+  const turn=turns.value[i]
+  if((turn.page??undefined)!==props.page||turn.reply.blocked)return -1
+  if(!turn.reply.practice_hint)return turn.reply.quiz?i:-1
+ }
+ return -1
+})
+const activeQuiz=computed(()=>turns.value[practiceIndex.value]?.reply.quiz)
+function shownQuiz(i:number){
+ if(i===turns.value.length-1&&activeQuiz.value)return activeQuiz.value
+ if(i!==practiceIndex.value)return turns.value[i].reply.quiz
+}
 let token='',version=0,controller:AbortController|undefined,utterance:SpeechSynthesisUtterance|undefined
 const menu=(id:string)=>panel.value=panel.value===id?'':id
 function stop(){controller?.abort();controller=undefined;pending.value=false;waiting.value=''}
@@ -203,16 +217,17 @@ defineExpose({ask})
         </div>
        </div>
        <p v-if="r.follow_up">{{r.follow_up}}</p>
-       <div v-if="r.quiz" class="quiz">
-        <strong><Sparkles/>试一试</strong><p>{{r.quiz.stem}}</p>
-        <div class="options"><button v-for="(o,j) in r.quiz.options" :disabled="pending||saving||i!==turns.length-1" :class="{picked:picked===j}"
+       <div v-if="shownQuiz(i)" class="quiz">
+        <strong><Sparkles/>{{r.practice_hint?'回到这道题':'试一试'}}</strong><p>{{shownQuiz(i)?.stem}}</p>
+        <div class="options"><button v-for="(o,j) in shownQuiz(i)?.options" :disabled="pending||saving||i!==turns.length-1||!activeQuiz" :class="{picked:picked===j||turns[i+1]?.question==='我想试试：'+o}"
          @click="turns[i].picked=j;ask('我想试试：'+o)">{{'ABC'[j]}}　{{o}}</button></div>
        </div>
        <small v-if="r.reason||r.citation||r.source!=='小禾 AI 讲解'" class="origin">{{r.citation?'参考已授资料 · '+r.citation:r.source}}{{r.reason?' · '+r.reason:''}}</small>
        <div v-if="i===turns.length-1&&!pending" class="actions">
-        <button @click="ask(r.quiz?'再来一道':'换个方式讲')"><RefreshCw/>{{r.quiz?'再来一道':'换个方式讲'}}</button>
-        <button @click="ask(r.quiz?'给我提示':homework?'下一步呢？':'来一道练习')"><Lightbulb/>{{r.quiz?'给我提示':homework?'下一步呢？':'来一道练习'}}</button>
-        <button v-if="!homework&&!r.blocked&&at===page" aria-label="重新回答" @click="ask(sent,skill,true)"><RotateCcw/></button>
+        <button @click="ask(activeQuiz?'再来一道':'换个方式讲')"><RefreshCw/>{{activeQuiz?'再来一道':'换个方式讲'}}</button>
+        <button @click="ask(activeQuiz?(r.practice_hint?'再给点提示':'给我提示'):homework?'下一步呢？':'来一道练习')"><Lightbulb/>{{activeQuiz?(r.practice_hint?'再给点提示':'给我提示'):homework?'下一步呢？':'来一道练习'}}</button>
+        <button v-if="!homework&&!r.blocked&&!activeQuiz" @click="ask('下一步呢？')">下一步</button>
+        <button v-if="!homework&&!r.blocked&&(at??undefined)===page" aria-label="重新回答" @click="ask(sent,skill,true)"><RotateCcw/></button>
         <button aria-label="复制" @click="copy(r.text)"><Copy/></button>
        </div>
       </div>
