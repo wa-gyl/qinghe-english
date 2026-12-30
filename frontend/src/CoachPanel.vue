@@ -200,7 +200,7 @@ defineExpose({ask})
        </div>
        <small v-if="r.reason||r.citation||r.source!=='小禾 AI 讲解'" class="origin">{{r.citation?'参考已授资料 · '+r.citation:r.source}}{{r.reason?' · '+r.reason:''}}</small>
        <div v-if="i===turns.length-1&&!pending" class="actions">
-        <button @click="ask(r.quiz?'换个例子':'换个方式讲')"><RefreshCw/>{{r.quiz?'换个例子':'换个方式讲'}}</button>
+        <button @click="ask(r.quiz?'再来一道':'换个方式讲')"><RefreshCw/>{{r.quiz?'再来一道':'换个方式讲'}}</button>
         <button @click="ask(r.quiz?'给我提示':homework?'下一步呢？':'来一道练习')"><Lightbulb/>{{r.quiz?'给我提示':homework?'下一步呢？':'来一道练习'}}</button>
         <button v-if="!homework&&!r.blocked&&at===page" aria-label="重新回答" @click="ask(sent,skill,true)"><RotateCcw/></button>
         <button aria-label="复制" @click="copy(r.text)"><Copy/></button>

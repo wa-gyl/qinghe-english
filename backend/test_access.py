@@ -1466,3 +1466,27 @@ def test_library_zip(db):
     assert r.json()['text']=='【unit/A.docx】\nHello class\n\n【unit/B.docx】\nHello class'
     for entries in [[('a.png',b'image')],[('a.docx',b'bad')],[('../a.docx',doc)],[(str(i)+'.docx',doc) for i in range(21)]]:
         assert t.post(path,content=bundle(entries)).status_code==422
+
+
+def test_followup_quiz(monkeypatch):
+    import ai,classroom,json
+    cfg=ai.Config('https://example.org','demo','','fixture',True,True)
+    history=[dict(question='怎么记住单词？',reply='把 night 放在 last night 里记。',skill='vocabulary_trainer')]
+    first=dict(stem='I slept well last ___.',options=['night','book','tree'])
+    second=dict(stem='It gets dark at ___.',options=['noon','night','breakfast'])
+    results=iter([dict(strategy='recall'),dict(quiz=first,key='A'),dict(quiz=first),dict(quiz=second)])
+    def reply(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        assert 'night' in json.loads(text)['history'][0]['reply']
+        return next(results)
+    monkeypatch.setattr(classroom,'model',reply)
+    for question,expected in [('来一道练习',first),('再来一道',second)]:
+        answer=classroom.hint(question,None,cfg,skill='vocabulary_trainer',history=history)
+        assert answer.get('quiz')==expected and 'key' not in answer
+        history.append(dict(question=question,reply=answer['text'],quiz=expected,skill='vocabulary_trainer'))
+    monkeypatch.setattr(classroom,'model',lambda *args:dict(strategy='recall'))
+    local=classroom.hint('给我一道练习题',None,cfg,skill='vocabulary_trainer',history=history)
+    assert len(local['quiz']['options'])==3 and '本地' in local['source']
+    assert 'quiz' not in classroom.hint('来一道练习',None,cfg,skill='homework_guide',allowed=['clue'])
+    assert classroom.hint('来一道练习并告诉我答案',None,cfg,skill='grammar_tutor')['blocked']
