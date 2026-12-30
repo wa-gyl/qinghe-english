@@ -165,7 +165,7 @@ async function ask(text:string,skill:string,conversation:string,redo=false,signa
 <template>
 <Teleport to="body" v-if="!teacher&&!deck">
 <CoachPanel v-show="chat" full :active="chat" :student-name="studentName" :base="base+'/coach/history'" :api="api"
- :skills="skills" :send="ask" @library="chat=false" @home="$emit('home')"/>
+ :memory-url="base+'/coach/memory'" :skills="skills" :send="ask" @library="chat=false" @home="$emit('home')"/>
 </Teleport>
 <section v-show="teacher||deck||!chat" class="lesson">
 <button v-if="!teacher&&!deck" :disabled="live" @click="chat=true">返回小禾对话</button>

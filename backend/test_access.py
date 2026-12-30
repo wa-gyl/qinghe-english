@@ -1607,3 +1607,84 @@ def test_tutor_v2_routing():
     assert not classroom.practice_context('怎么学语法',turns,None)
     assert classroom.repeated(dict(explanation='新的讲解',examples=[dict(en='**Last** night!')]),
                               [dict(examples=[dict(en='last night.')])])
+
+
+def test_cross_session_learning(db,monkeypatch,tmp_path):
+    import ai,classroom,json
+    from cryptography.fernet import Fernet
+    monkeypatch.setattr(ai,'key_file',tmp_path/'key')
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    s,other=client('student'),client('student2')
+    me=s.get('me').json()
+    room=me['rooms'][0]['id']
+    room2=other.get('me').json()['rooms'][0]['id']
+    for member,room_id in [(other.get('me').json()['id'],room),(me['id'],room2)]:
+        query(db,"INSERT INTO access SELECT org,id,:m,'student','{}' FROM classes WHERE id=:r",r=room_id,m=member)
+    base=f'classes/{room}/decks/coach'
+    path=base+'/memory'
+    second=path.replace(room,room2)
+    quiz=dict(stem='I travel by ___.',options=['train','roadside','travelling'])
+    inputs=[]
+    def mock(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        inputs.append(json.loads(text))
+        if '你负责出一道' in system:
+            return dict(quiz=quiz)
+        if 'practice' in inputs[-1]:
+            return dict(explanation='先想一想出行方式。' if not inputs[-1]['practice']['attempt'] else '看看 by 后面接的是什么类型的词。')
+        return dict(explanation='交通工具的英文搭配')
+    monkeypatch.setattr(classroom,'model',mock)
+    first=s.post(base,json=dict(text='如何记单词 private-text')).json()
+    q=s.post(base,json=dict(text='来一道练习',conversation=first['conversation'])).json()
+    hint=s.post(base,json=dict(text='给我提示',conversation=q['conversation'])).json()
+    assert s.get(path).json()=={} and hint['stage']=='分步提示'
+    body=dict(conversation=hint['conversation'])
+    assert other.put(path,json=body).status_code==403
+    assert s.put(second,json=body).status_code==403
+    saved=s.put(path,json=body).json()
+    assert saved['pending'] and s.put(path,json=body).status_code==409
+    rev=saved['revision']
+    resume=path+'/resume?revision='+rev
+    assert b'train' not in bytes(query(db,'SELECT snapshot FROM coach_memory').one().snapshot)
+    for c in (client('parent'),client('teacher'),client('admin'),client('other_student')):
+        assert c.get(path).status_code==403 and c.post(resume).status_code==403
+        assert c.put(path,json=body).status_code==403
+        assert c.delete(path+'?revision='+rev).status_code==403
+    assert other.get(path).json()=={} and s.get(second).json()=={}
+    assert other.post(resume).status_code==409 and s.post(resume.replace(room,room2)).status_code==409
+    assert other.delete(path+'?revision='+rev).status_code==409
+    monkeypatch.setattr(classroom,'dialogs',Fernet(Fernet.generate_key()))
+    s=client('student')
+    restored=s.post(resume).json()
+    assert restored['turn']['quiz']==quiz and 'private-text' not in str(restored)
+    answer=s.post(base,json=dict(text='A',conversation=restored['conversation'])).json()
+    assert answer['stage']=='练习反馈' and inputs[-1]['practice']['attempt']=='train'
+    assert inputs[-1]['learning_summary'][0]['note']=='交通工具的英文搭配'
+    assert 'private-text' not in str(inputs[-1])
+    body=dict(conversation=answer['conversation'],revision=rev)
+    updated=s.put(path,json=body).json()
+    assert not updated['pending'] and s.put(path,json=body).status_code==409
+    assert s.post(resume).status_code==409
+    assert s.delete(path+'?revision='+updated['revision']).is_success
+    assert s.get(path).json()=={} and s.put(path,json=body).status_code==409
+    del body['revision']
+    assert s.put(path,json=body).is_success
+    query(db,"UPDATE coach_memory SET updated=now()-interval '91 days'")
+    assert s.get(path).json()=={}
+    assert s.put(path,json=body).is_success
+    query(db,'DELETE FROM access WHERE member=:m AND room=:r',m=me['id'],r=room)
+    assert not query(db,'SELECT 1 FROM coach_memory').first()
+    assert s.get(path).status_code==403
+
+
+def test_learning_compression():
+    import classroom
+    turns=[dict(skill='grammar_tutor',stage='讲解',source='小禾 AI 讲解',question='private',reply=str(i)+'x'*500)
+           for i in range(20)]
+    recent,summary=classroom.unpack_turns(classroom.pack_turns('a/b/c',turns),'a/b/c')
+    assert recent==turns[-6:] and len(summary)==8 and 'private' not in str(summary)
+    assert summary[-1]['note']==turns[-7]['reply'][:120]
+    assert classroom.repeated(dict(explanation=summary[0]['note']),[],summary)
+    assert not classroom.repeated(dict(explanation='换一个新的场景'),[],summary)
+    assert classroom.unpack_turns(classroom.pack_turns('a/b/c/paper/id/0',turns),'a/b/c/paper/id/0')[1]==[]

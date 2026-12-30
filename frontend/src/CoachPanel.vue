@@ -3,18 +3,20 @@ import {ref,nextTick,watch,onMounted,onBeforeUnmount,computed} from 'vue'
 import MarkdownIt from 'markdown-it'
 import {ArrowUp,ChevronLeft,History,SquarePen,Plus,Mic,Volume2,RotateCcw,Lightbulb,BookOpen,Ellipsis,Trash2,Pencil,Square,X,Headphones,House,Sparkles,Copy,RefreshCw} from 'lucide-vue-next'
 import FoxBuddy from './FoxBuddy.vue'
-type Reply={practice_hint?:boolean,conversation?:string,source:string,text:string,follow_up?:string,reason?:string,citation?:number,blocked?:boolean,
+type Memory={revision:string,stage:string,skill:string,note:string,pending:boolean,updated:string}
+type Reply={stage?:string,practice_hint?:boolean,conversation?:string,source:string,text:string,follow_up?:string,reason?:string,citation?:number,blocked?:boolean,
  examples?:{en:string,zh:string}[],quiz?:{stem:string,options:string[]}}
 type Turn={question:string,page?:number,reply:Reply,picked?:number}
 type Thread={id:string,title:string}
 const props=defineProps<{skills:{id:string,name:string}[],disabled?:boolean,page?:number,homework?:boolean,full?:boolean,active?:boolean,studentName?:string,
- base?:string,api?:(path:string,body?:object,method?:string)=>Promise<any>,
+ memoryUrl?:string,base?:string,api?:(path:string,body?:object,method?:string)=>Promise<any>,
  send:(text:string,skill:string,conversation:string,redo?:boolean,signal?:AbortSignal)=>Promise<Reply>}>()
 const emit=defineEmits<{home:[],library:[]}>()
 const md=new MarkdownIt({html:false,breaks:true,linkify:false}).disable(['link','image','autolink','html_block','html_inline'])
 const question=ref(''),skill=ref(''),error=ref(''),pending=ref(false),waiting=ref('')
 const turns=ref<Turn[]>([]),log=ref<HTMLElement>(),field=ref<HTMLTextAreaElement>()
 const panel=ref(''),threads=ref<Thread[]>([]),thread=ref(''),remember=ref(false),saving=ref(false)
+const memory=ref<Memory>(),tracking=ref(false)
 const root=ref<HTMLElement>()
 const practiceIndex=computed(()=>{
  const end=turns.value.length-1
@@ -34,7 +36,7 @@ let token='',version=0,controller:AbortController|undefined,utterance:SpeechSynt
 const menu=(id:string)=>panel.value=panel.value===id?'':id
 function stop(){controller?.abort();controller=undefined;pending.value=false;waiting.value=''}
 function clear(){
- stop();remember.value=false;turns.value=[];token='';error.value='';question.value='';skill.value='';thread.value='';version=0;panel.value=''
+ stop();tracking.value=false;remember.value=false;turns.value=[];token='';error.value='';question.value='';skill.value='';thread.value='';version=0;panel.value=''
  nextTick(resize)
 }
 watch(()=>props.page,()=>{question.value='';error.value=''})
@@ -54,6 +56,45 @@ async function scroll(newReply=false){
 }
 async function list(){
  if(props.api&&props.base)threads.value=await props.api(props.base)
+}
+async function memoryAction(action:'load'|'resume'|'forget'|'save'){
+ const api=props.api,url=props.memoryUrl
+ if(!api||!url||pending.value||saving.value)return
+ const previous=memory.value
+ saving.value=true
+ try{
+  if(action==='load'){
+   const data=await api(url)
+   memory.value=data.revision?data:undefined
+  }else if(action==='resume'&&previous){
+   const data=await api(url+'/resume?revision='+previous.revision,{},'POST')
+   clear()
+   token=data.conversation
+   tracking.value=true
+   turns.value=[{question:data.turn.question,reply:{...data.turn,text:data.turn.reply}}]
+   await scroll()
+  }else if(action==='forget'&&previous){
+   if(!confirm('清除本班学习记忆？当前对话和单独保存的历史仍会保留。如需完全重新开始，请再点新对话。'))return
+   await api(url+'?revision='+previous.revision,undefined,'DELETE')
+   memory.value=undefined
+   tracking.value=false
+   panel.value=''
+  }else if(action==='save'&&token){
+   memory.value=await api(url,{conversation:token,revision:previous?.revision},'PUT')
+  }
+ }catch(e){
+  tracking.value=false
+  error.value='学习记忆未同步。'+(e as Error).message
+ }finally{saving.value=false}
+}
+function toggleMemory(event:Event){
+ if(tracking.value){
+  tracking.value=false
+  return
+ }
+ if(memory.value&&!confirm('用本次学习进度替换本班上次的记忆？')){(event.target as HTMLInputElement).checked=false;return}
+ tracking.value=true
+ if(turns.value.at(-1)?.reply.source==='小禾 AI 讲解')memoryAction('save')
 }
 async function manage(action:string,id=thread.value){
  if(!props.api||!props.base||saving.value||pending.value)return
@@ -99,6 +140,7 @@ async function ask(text=question.value,method=skill.value,redo=false){
   if(redo)turns.value.pop()
   turns.value.push({question:sent,page:props.page,reply})
   waiting.value='';pending.value=false
+  if(tracking.value&&reply.source==='小禾 AI 讲解')await memoryAction('save')
   await scroll(true)
   if(remember.value&&props.api&&props.base&&!reply.blocked){
    saving.value=true
@@ -146,7 +188,7 @@ function activate(){
 watch(()=>props.active,activate)
 onMounted(()=>{
  if(!props.full)return
- activate();manage('list')
+ activate();manage('list').then(()=>memoryAction('load'))
  window.visualViewport?.addEventListener('resize',viewport)
  window.visualViewport?.addEventListener('scroll',viewport)
 })
@@ -190,6 +232,7 @@ defineExpose({ask})
   <div class="chatTop">
    <button v-if="full" class="back" aria-label="返回首页" @click="emit('home')"><ChevronLeft/></button>
    <strong>{{homework?'小禾 · 解题思路':page?'小禾 · 第 '+page+' 页':'小禾 AI'}}</strong>
+   <small class="memoryStatus" v-if="full&&tracking">记忆已开启</small>
    <button v-if="full" class="historyBtn" aria-label="历史对话" @click="menu('history')"><History/></button>
    <button :disabled="saving" aria-label="新对话" class="newBtn" @click="clear"><SquarePen/><span>新对话</span></button>
    <button aria-label="更多" @click="menu('tools')"><Ellipsis/></button>
@@ -198,6 +241,12 @@ defineExpose({ask})
    <div class="column">
     <div v-if="!turns.length&&!pending" class="welcomeFox">
      <FoxBuddy v-if="full"/><strong>{{homework?'卡在哪一步了？':page?'这页有什么想问的？':'今天想学点什么？'}}</strong>
+     <div class="resumeCard" v-if="full&&memory">
+      <b>{{memory.skill}} · {{memory.pending?'有一道待完成练习':memory.stage}}</b>
+      <p>{{memory.note}}</p>
+      <button :disabled="saving" @click="memoryAction('resume')">接着上次学 <ArrowUp/></button>
+      <small>续学时会将摘要用于 AI 讲解并更新进度，可在「更多」中关闭。</small>
+     </div>
      <div class="actions">
       <button v-if="full" @click="emit('library')"><BookOpen/>学课文 · 练口语</button>
       <button v-for="q in (homework?['从哪里入手？','怎么检查？']:page?['讲讲这一页','带我跟读']:['怎样判断时态？','怎么记住单词？'])" @click="ask(q)">{{q}}</button>
@@ -240,6 +289,11 @@ defineExpose({ask})
    <div v-if="panel==='tools'" class="toolsBox">
     <button v-if="full" @click="emit('library')"><BookOpen/>班级课件与口语陪练</button>
     <label v-if="!homework">学习方法<select v-model="skill"><option value="">自动选择</option><option v-for="s in skills" :value="s.id">{{s.name}}</option></select></label>
+    <template v-if="full">
+     <label><input type="checkbox" :checked="tracking" :disabled="pending||saving" @change="toggleMemory">记住学习进度</label>
+     <small>本班仅保留最新一份学习摘要和待做练习，90 天未更新自动过期。关闭后停止更新。新对话需主动选择续学。</small>
+     <button v-if="memory" :disabled="pending||saving" @click="memoryAction('forget')">清除本班学习记忆</button>
+    </template>
     <label v-if="full"><input type="checkbox" v-model="remember" :disabled="!!thread||pending||saving">保存本次对话</label>
     <small v-if="full">开启后从下一次回复开始保存，包含最近上下文。仅本人可查看，保留最近 50 轮，停止更新 30 天后过期。新建对话可切换保存方式。</small>
     <small>请勿输入个人信息。小禾会讲解方法，不代答。</small>
@@ -292,6 +346,13 @@ defineExpose({ask})
 .stream{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain;flex:1;min-height:0}
 .column{width:min(100%,920px);margin:auto;padding:0 32px}
 .welcomeFox{display:grid;justify-items:center;gap:20px;margin:clamp(20px,15vh,150px) auto 24px;text-align:center}
+.resumeCard{background:#f0faf6;border:1px solid #cae9df;border-radius:18px;padding:16px;text-align:left;width:min(100%,420px);box-sizing:border-box;overflow-wrap:anywhere}
+.resumeCard b,.memoryStatus{color:var(--pine)}
+.resumeCard p{margin:6px 0 12px;line-height:1.55}
+.resumeCard button{background:var(--pine);color:white;border-radius:12px;padding:10px 16px;min-height:44px}
+.resumeCard button svg{transform:rotate(90deg)}
+.resumeCard small{display:block;margin-top:10px}
+.memoryStatus{font-size:12px;white-space:nowrap}
 .welcomeFox strong{font-size:clamp(21px,3vw,30px);letter-spacing:.02em}
 .welcomeFox .actions{justify-content:center}
 .sent{margin:14px 0 26px auto;padding:10px 18px;background:#e0f6ef;max-width:82%;width:fit-content;border-radius:20px 20px 5px 20px;display:block;white-space:pre-wrap}

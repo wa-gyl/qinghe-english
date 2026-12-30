@@ -204,7 +204,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
  :report="report?.data"/>
 <TaskCenter v-if="admin&&page==='tasks'" :api="api" :epoch="epoch"/>
 <AiStatus v-show="page==='ai'" v-if="admin" :api="api"/>
-<Classroom :student-name="me.name" @home="visit('home')" :initial="deckId" ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
+<Classroom :student-name="me.name" @home="visit('home')" :initial="deckId" ref="lesson" v-if="classroom&&room" :key="me.id+room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
 <div class="shortcuts" v-if="page==='ai'&&!admin&&current?.permissions?.includes('publish')">
 <button @click="studio?.prepare()"><BookOpen/>智能备课</button>
