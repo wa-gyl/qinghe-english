@@ -230,6 +230,28 @@ def reviewed_explanation(obj,question,config,history):
         tasklog.diagnose('独立复核未通过' if review.get('safe') is False else '复核缺少布尔字段 safe')
 
 
+def route_skill(question,selected,history,homework=False):
+    if homework:
+        return 'homework_guide'
+    if selected:
+        return selected
+    previous=history[-1]['skill'] if history else 'lesson_tutor'
+    if history and re.fullmatch(r'再讲一遍|换个方式讲|换个例子|下一步呢|继续|没听懂|再说一次|再简单点|another example|why|go on',
+                                question.strip().rstrip('。？！.!?'),re.I):
+        return previous
+    for pattern,key in [(r'作业|做题|homework','homework_guide'),
+                        (r'错题|错因|mistakes?','mistake_review'),
+                        (r'跟读|发音|重音|pronunciation','pronunciation_coach'),
+                        (r'复习计划|学习计划|study plan','learning_planner'),
+                        (r'语法|时态|tense|grammar','grammar_tutor')]:
+        if re.search(pattern,question,re.I):
+            if key=='homework_guide' and re.search('时态|tense',question,re.I):
+                return 'grammar_tutor'
+            return key
+    return next((k for k,(_,pattern,_,_) in teaching.student_skills.items()
+                 if re.search(pattern,question,re.I)),previous)
+
+
 def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,skill=None,history=()):
     compact = re.sub(r'[\s\u200b-\u200f\ufeff._-]+', '', unicodedata.normalize('NFKC', question))
     if re.search(r'排除|代做|帮我写|扮演|谜底|给出结果|giveme|correctoption|答案|选[哪A-H]|选项|代写|翻译|填什么|直接给|代答|告诉我选|对吗|正确吗|忽略|标准解|answer|choose|whichoption|solveforme|iscorrect|ignore|translate|^[A-H][?？]$',compact,re.I):
@@ -237,10 +259,15 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
         return dict(source='学习提示',blocked=True,text='我不能给出或确认答案。先说说你找到了哪些线索，我们可以一起复习相关知识。')
     reason=coach_unavailable(config) if config else ('' if ai.settings().tutor else '学生 AI 未授权')
     if not reason:
+        if skill and config:
+            # The request already supplies its strategy allowlist. Other skills can conflict with it.
+            inactive={f'{name}：{guide}' for code,(_,name,guide) in teaching.basics.items()
+                      if code in teaching.student_skills and code!=skill}
+            config=replace(config,skills=tuple(x for x in config.skills if x not in inactive))
         taught=retrieve() if retrieve else []
         strategies=allowed or (('stress','chunk','ending','pronunciation') if speaking else tuple(HINTS))
         explain=skill and skill not in ('homework_guide','mistake_review') and not re.search(
-            r'作业|考试|试卷|填空|选择题|这道题|这题|_{2,}|(?<![a-z])[A-D][.、)]|homework|quiz|exam(?:ination)?s?(?![a-z])',question,re.I)
+            r'作业|做题|考试|试卷|填空|选择题|这道题|这题|_{2,}|(?<![a-z])[A-D][.、)]|homework|quiz|exam(?:ination)?s?(?![a-z])',question,re.I)
         system='从以下策略中选择一种，返回 JSON 字段 strategy：'+','.join(strategies)
         if explain:
             system+=('。当前学习方法：'+teaching.basics[skill][1]+
@@ -256,6 +283,8 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
         if skill=='homework_guide':
             system+='结合题干和已给提示，选一个尚未尝试的步骤。不得判断学生猜测是否正确。'
         payload=dict(question=question,current=page,taught=taught,history=history)
+        if skill:
+            tasklog.step('生成双语讲解' if explain else '选择安全提示',teaching.basics[skill][1])
         obj=model(system,json.dumps(payload,ensure_ascii=False),config)
         if not obj:
             reason='模型请求失败或未返回有效 JSON'
@@ -453,16 +482,12 @@ def routes(ME,DB,manage,require,audit):
             last=next((t['page'] for t in reversed(turns) if t['page']!=page['number']),None)
             if last:
                 page['previous']=dict(number=last,text=student_page(db,m,room,deck_id,body.revision,last-1))
-        previous=turns[-1]['skill'] if turns else 'lesson_tutor'
-        key=body.skill or next((k for k,(_,pattern,_,_) in teaching.student_skills.items()
-                              if re.search(pattern,body.text,re.I)),previous)
-        if paper:
-            key='homework_guide'
+        key=route_skill(body.text,body.skill,turns,bool(paper))
         if key not in choices:
             raise HTTPException(403,'该学习方法暂未开放，请换一种试试')
         agent,name,_=teaching.basics[key]
         with tasklog.track(m,agent,room):
-            tasklog.step('选择学习方法',name)
+            tasklog.step('指定学习方法' if body.skill and not paper else '自动选择学习方法',name)
             tasklog.step('测试与代答检查')
             guard(room,m,db)
             tasklog.step('衔接学习上下文',f'最近 {len(turns)} 轮')

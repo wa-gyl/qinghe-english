@@ -1301,3 +1301,65 @@ def test_deepseek_format_retry(monkeypatch):
     monkeypatch.setattr(ai,'send',send)
     assert ai.chat('test','ping',config=cfg)=={'ok':True}
     assert calls==[True,False]
+
+
+def test_deepseek_transport_and_conversation(db,tmp_path,monkeypatch):
+    import ai,httpx,json
+    monkeypatch.setattr(ai,'key_file',tmp_path/'key')
+    admin=client('admin')
+    config=dict(endpoint='https://api.deepseek.com/v1',model='deepseek-v4-flash',
+                key='private-fixture',enabled=True,tutor=True)
+    assert admin.put('admin/ai',json=config).is_success
+    calls=[]
+    def post(url,**kwargs):
+        assert url=='https://api.deepseek.com/v1/chat/completions'
+        assert kwargs['follow_redirects'] is False
+        assert kwargs['headers']['Authorization']=='Bearer private-fixture'
+        messages=kwargs['json']['messages']
+        system=messages[0]['content']
+        calls.append(messages)
+        if '审核面向' in system:
+            assert '可选策略' not in system
+            result={'safe':True}
+        else:
+            assert '语法线索' in system and '单词记忆：' not in system
+            result=dict(strategy='tense',explanation='表示习惯。I play every day.',follow_up='时间线索在哪里？')
+        return httpx.Response(200,request=httpx.Request('POST',url),json=dict(
+            choices=[dict(message=dict(content=json.dumps(result)))],usage=dict(prompt_tokens=12,completion_tokens=9)))
+    monkeypatch.setattr(httpx,'post',post)
+    path='admin/ai/coach-test?continuous=true'
+    assert client('student').post(path).status_code==403
+    result=admin.post(path).json()
+    assert len(calls)==4 and len(result['rounds'])==2
+    assert json.loads(calls[2][1]['content'])['history'][0]['reply']==result['rounds'][0]['text']
+    task=admin.get('admin/tasks?kind=test').json()['items'][0]
+    assert task['id']==result['task_id'] and task['status']=='success'
+    assert sum(s.get('prompt_tokens',0) for s in task['steps'])==48
+    assert 'private-fixture' not in str(task) and 'I play' not in str(task)
+    assert not ai.official('https://api.deepseek.com.evil.example/chat/completions')
+    assert not ai.official('https://api.deepseek.com@evil.example/chat/completions')
+
+
+def test_retry_limits(monkeypatch):
+    import ai,httpx
+    cfg=ai.Config('https://api.deepseek.com/chat/completions','deepseek-v4-flash','','fixture',True,True)
+    monkeypatch.setattr(ai,'sleep',lambda _:None)
+    for code,after,expected in [(401,'1',1),(402,'1',1),(429,'30',1),(429,'1',2),(503,'1',2)]:
+        calls=[]
+        def send(c,*args):
+            calls.append(1)
+            httpx.Response(code,headers={'Retry-After':after},request=httpx.Request('POST',c.endpoint)).raise_for_status()
+        monkeypatch.setattr(ai,'send',send)
+        with pytest.raises(ai.ModelError,match=str(code)):
+            ai.chat('test','test',config=cfg)
+        assert len(calls)==expected
+
+
+def test_coach_routing():
+    from classroom import route_skill
+    history=[dict(skill='grammar_tutor')]
+    assert route_skill('换个例子','',history)=='grammar_tutor'
+    assert route_skill('帮我给课文做跟读练习','',history)=='pronunciation_coach'
+    assert route_skill('单词错题复习','',history)=='mistake_review'
+    assert route_skill('单词错题复习','vocabulary_trainer',history)=='vocabulary_trainer'
+    assert route_skill('读课文','lesson_tutor',history,True)=='homework_guide'

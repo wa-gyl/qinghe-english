@@ -53,6 +53,13 @@ def step(name, note='', previous='success'):
     task.save()
 
 
+def tokens(prompt,completion):
+    task=current.get()
+    if task and task.steps and all(type(x) is int and 0<=x<=100000000 for x in (prompt,completion)):
+        task.steps[-1].update(prompt_tokens=prompt,completion_tokens=completion)
+        task.steps[-1]['note']+=f' · 输入 {prompt} / 输出 {completion} tokens'
+
+
 def diagnose(reason):
     task=current.get()
     if task and task.steps:

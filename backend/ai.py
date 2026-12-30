@@ -5,6 +5,7 @@ import math
 import re
 import os
 import socket
+from time import sleep
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -88,6 +89,20 @@ def configured(config=None):
         return False
 
 
+DEEPSEEK='https://api.deepseek.com'
+
+
+def chat_endpoint(endpoint):
+    # Expand only exact official base URLs. Never forward credentials to a redirect.
+    if endpoint.rstrip('/') in (DEEPSEEK,DEEPSEEK+'/v1'):
+        return endpoint.rstrip('/')+'/chat/completions'
+    return endpoint
+
+
+def official(endpoint):
+    return chat_endpoint(endpoint) in (DEEPSEEK+'/chat/completions',DEEPSEEK+'/v1/chat/completions')
+
+
 def public_target(endpoint):
     try:
         url=httpx.URL(endpoint)
@@ -113,7 +128,11 @@ def fail(reason):
 
 def parse_reply(response):
     try:
-        choice=response.json()['choices'][0]
+        envelope=response.json()
+        usage=envelope.get('usage')
+        if isinstance(usage,dict):
+            tasklog.tokens(usage.get('prompt_tokens'),usage.get('completion_tokens'))
+        choice=envelope['choices'][0]
         if choice.get('finish_reason')=='length':
             fail('回复因长度限制被截断，请缩短输入或减少题量')
         if choice.get('finish_reason')=='content_filter':
@@ -136,11 +155,12 @@ def parse_reply(response):
 
 def chat(system,content,*,vision=False,timeout=None,config=None):
     c=config or settings()
-    tasklog.step('调用视觉模型' if vision else '调用语言模型')
     if not configured(c):
         fail('模型未启用或配置不完整，请检查接口、密钥和模型名称')
     model=(c.vision if vision else None) or c.model
-    deepseek=urlsplit(c.endpoint).hostname=='api.deepseek.com'
+    deepseek=official(c.endpoint)
+    label=model if deepseek and re.fullmatch(r'deepseek-(v4-flash|v4-pro|chat|reasoner)',model) else '机构模型'
+    tasklog.step('调用视觉模型' if vision else '调用语言模型',label)
     if timeout is None:
         timeout=60 if deepseek else 20
     headers={'Authorization':'Bearer '+c.key}
@@ -152,17 +172,31 @@ def chat(system,content,*,vision=False,timeout=None,config=None):
     if deepseek and model.startswith('deepseek-v4-'):
         body['thinking']={'type':'disabled'}
     try:
-        try:
-            response=send(c,headers,body,timeout)
-        except httpx.HTTPStatusError as exc:
-            # Only retry an explicit rejection of JSON mode, never a completed generation.
-            if not (deepseek and exc.response.status_code in (400,422) and
-                    'response_format' in exc.response.text.lower()):
-                raise
-            tasklog.step('接口拒绝 JSON 模式，改用提示词约束重试',previous='fallback')
-            del body['response_format']
-            body['messages'][0]['content']+=' 只输出一个 JSON 对象，禁止附加说明和代码围栏。'
-            response=send(c,headers,body,timeout)
+        for attempt in range(2):
+            try:
+                response=send(c,headers,body,timeout)
+                break
+            except (httpx.ConnectTimeout,httpx.ConnectError) as exc:
+                if attempt or not deepseek or isinstance(exc,httpx.ConnectError) and 'CERTIFICATE' in str(exc):
+                    raise
+                tasklog.step('连接未建立，重试一次',label,previous='failed')
+            except httpx.HTTPStatusError as exc:
+                if attempt or not deepseek:
+                    raise
+                code=exc.response.status_code
+                if code in (400,422) and 'response_format' in exc.response.text.lower():
+                    tasklog.step('接口拒绝 JSON 模式，改用提示词约束重试',label,previous='failed')
+                    body={**body,'messages':[dict(x) for x in body['messages']]}
+                    del body['response_format']
+                    body['messages'][0]['content']+=' 只输出一个 JSON 对象，禁止附加说明和代码围栏。'
+                elif code in (429,503):
+                    delay=exc.response.headers.get('Retry-After','1')
+                    if delay not in ('0','1','2','3'):
+                        raise
+                    tasklog.step(f'HTTP {code}，等待后重试一次',label,previous='failed')
+                    sleep(max(1,int(delay)))
+                else:
+                    raise
     except httpx.HTTPStatusError as exc:
         code=exc.response.status_code
         reason={400:'请求参数不兼容，请检查模型及 JSON 模式',401:'鉴权失败，请核对 API Key，勿添加 Bearer 前缀',
@@ -179,12 +213,16 @@ def chat(system,content,*,vision=False,timeout=None,config=None):
         fail('模型通信异常，请检查接口地址及网络代理')
     except ValueError:
         fail('接口地址、DNS 解析或公网地址校验失败，请检查完整 HTTPS 地址')
+    data=parse_reply(response)
     tasklog.step('校验模型结果')
-    return parse_reply(response)
+    return data
 
 
 def send(c,headers,body,timeout):
-    if c.custom:
+    if official(c.endpoint):
+        # Retain hostname for TLS and the deployment's HTTPS proxy on this fixed origin.
+        response=httpx.post(chat_endpoint(c.endpoint),timeout=timeout,headers=headers,json=body,follow_redirects=False)
+    elif c.custom:
         # Connect to the checked address while verifying TLS against the original host.
         url,ip=public_target(c.endpoint)
         host=url.raw_host.decode()

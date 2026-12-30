@@ -13,11 +13,18 @@ const names=ref<Record<string,string>>({})
 const ranker=computed(()=>agent.value==='rerank')
 const service=computed(()=>vector.value||ranker.value)
 const custom=computed(()=>main.value||saved.value?.override)
-async function run(action:'load'|'save'|'test'|'inherit'|'preferences'|'tutor'|'speaking'){
+async function run(action:'load'|'save'|'test'|'inherit'|'preferences'|'tutor'|'speaking'|'continuous'){
  if(busy.value)return
  busy.value=true;msg.value='';error.value=false
  const suffix='?agent='+agent.value
  try{
+  if(action==='continuous'){
+   const r=await props.api('admin/ai/coach-test?agent=tutor&continuous=true',{})
+   error.value=r.rounds.length!==2||!r.follow_up
+   msg.value=r.model+' · '+r.rounds.map((x:{text:string,follow_up?:string,source:string},i:number)=>
+     '第 '+(i+1)+' 轮 · '+x.source+' · '+x.text+' '+(x.follow_up||'')).join(' / ')+(r.diagnosis?' · '+r.diagnosis:'')
+   return
+  }
   if(action==='tutor'||action==='speaking'){
    const r=await props.api('admin/ai/coach-test?agent='+action,{})
    error.value=!r.follow_up
@@ -78,7 +85,8 @@ onMounted(()=>run('load'))
       <button type="button" :disabled="dirty||!!saved.coach[key]" @click="run(key)">实测{{names[key]}}</button>
       <small>{{saved.coach[key]||'配置就绪，尚需实测'}}</small>
      </div>
-     <small>使用固定示例，分别测试讲解和复核，遇到 JSON 模式不兼容时可能重试，不读取学生资料。</small>
+     <button type="button" :disabled="dirty||!!saved.coach.tutor" @click="run('continuous')">实测连续教学 · 两轮</button>
+     <small>两轮通常调用四次模型，可能产生费用。使用固定示例，分别测试讲解和复核，遇到 JSON 模式不兼容时可能重试，不读取学生资料。</small>
     </div>
     <fieldset v-if="!main" class="prefs" :disabled="dirty">
      <label class="toggle"><input type="checkbox" v-model="form.active">启用{{names[agent]}}</label>

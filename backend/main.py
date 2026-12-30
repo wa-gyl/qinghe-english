@@ -197,8 +197,11 @@ def save_ai(body:ModelConfig,agent:str="default",m=ME,db=DB):
     admin(m)
     require(agent=='default' or agent in ai.agents)
     endpoint=body.endpoint.strip()
+    if agent not in ('embedding','rerank'):
+        endpoint=ai.chat_endpoint(endpoint)
     try:
-        ai.public_target(endpoint)
+        if not ai.official(endpoint):
+            ai.public_target(endpoint)
     except ValueError as e:
         raise HTTPException(422,str(e))
     key=body.key.strip()
@@ -247,7 +250,7 @@ def inherit(agent:str,m=ME,db=DB):
 
 
 @app.post(api+'/admin/ai/coach-test')
-def coach_test(agent:str='tutor',m=ME,db=DB):
+def coach_test(agent:str='tutor',continuous:bool=False,m=ME,db=DB):
     admin(m)
     require(agent in ('tutor','speaking'))
     with tasklog.track(m,'test') as task:
@@ -258,10 +261,19 @@ def coach_test(agent:str='tutor',m=ME,db=DB):
         skill,text=('grammar_tutor','怎样判断时态？') if agent=='tutor' else ('pronunciation_coach','怎么练习重音？')
         if query(db,'SELECT 1 FROM disabled_skills WHERE org=:o AND skill=:k',o=m.org,k=skill).first():
             raise HTTPException(422,teaching.basics[skill][1]+'技能已停用')
-        tasklog.step('小禾固定示例',teaching.basics[skill][1])
-        result=classroom.hint(text,None,c,allowed=teaching.student_skills[skill][2].split(),skill=skill)
-        result['diagnosis']=next((s['diagnosis'] for s in reversed(task.steps) if 'diagnosis' in s),None)
-        return dict(result,model=c.model)
+        history=[]
+        results=[]
+        for question in ([text,'换个例子，用一句英语说明，再让我试一试。'] if continuous else [text]):
+            key=classroom.route_skill(question,skill if not history else '',history)
+            tasklog.step('连续追问' if history else '小禾固定示例',teaching.basics[key][1])
+            result=classroom.hint(question,None,c,allowed=teaching.student_skills[key][2].split(),skill=key,history=history)
+            results.append(result)
+            if not result.get('follow_up'):
+                break
+            history.append(dict(question=question,skill=key,reply=result['text'],follow_up=result['follow_up'],page=None))
+        diagnosis=next((s['diagnosis'] for s in reversed(task.steps) if 'diagnosis' in s),None)
+        return dict(result,model=c.model,diagnosis=diagnosis,rounds=results,task_id=task.fields['id'])
+
 
 
 @app.post(api+'/admin/ai/test')
