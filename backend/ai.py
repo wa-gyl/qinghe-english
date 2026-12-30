@@ -5,7 +5,7 @@ import math
 import re
 import os
 import socket
-from time import sleep
+from time import sleep, monotonic
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -38,6 +38,7 @@ class Config:
     custom:bool=False
     prompt:str=''
     skills:tuple[str,...]=()
+    interactive:bool=False
 
 
 agents={
@@ -171,6 +172,7 @@ def chat(system,content,*,vision=False,timeout=None,config=None):
         dict(role='system',content=instructions+'\n任务要求：'+system),dict(role='user',content=content)])
     if deepseek and model.startswith('deepseek-v4-'):
         body['thinking']={'type':'disabled'}
+    started=monotonic()
     try:
         for attempt in range(2):
             try:
@@ -180,6 +182,11 @@ def chat(system,content,*,vision=False,timeout=None,config=None):
                 if attempt or not deepseek or isinstance(exc,httpx.ConnectError) and 'CERTIFICATE' in str(exc):
                     raise
                 tasklog.step('连接未建立，重试一次',label,previous='failed')
+            except (httpx.ReadError,httpx.RemoteProtocolError,httpx.WriteError) as exc:
+                if attempt or not deepseek or not c.interactive or monotonic()-started>=10:
+                    raise
+                tasklog.step('对话连接提前中断，重新连接一次',label,previous='failed')
+                sleep(0.5)
             except httpx.HTTPStatusError as exc:
                 if attempt or not deepseek:
                     raise
@@ -189,7 +196,7 @@ def chat(system,content,*,vision=False,timeout=None,config=None):
                     body={**body,'messages':[dict(x) for x in body['messages']]}
                     del body['response_format']
                     body['messages'][0]['content']+=' 只输出一个 JSON 对象，禁止附加说明和代码围栏。'
-                elif code in (429,503):
+                elif code in (429,503) or (c.interactive and code in (502,504) and monotonic()-started<10):
                     delay=exc.response.headers.get('Retry-After','1')
                     if delay not in ('0','1','2','3'):
                         raise
@@ -221,7 +228,8 @@ def chat(system,content,*,vision=False,timeout=None,config=None):
 def send(c,headers,body,timeout):
     if official(c.endpoint):
         # Retain hostname for TLS and the deployment's HTTPS proxy on this fixed origin.
-        response=httpx.post(chat_endpoint(c.endpoint),timeout=timeout,headers=headers,json=body,follow_redirects=False)
+        limits=httpx.Timeout(timeout,connect=min(timeout,8)) if c.interactive else timeout
+        response=httpx.post(chat_endpoint(c.endpoint),timeout=limits,headers=headers,json=body,follow_redirects=False)
     elif c.custom:
         # Connect to the checked address while verifying TLS against the original host.
         url,ip=public_target(c.endpoint)

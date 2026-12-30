@@ -267,13 +267,20 @@ def coach_test(agent:str='tutor',continuous:bool=False,m=ME,db=DB):
         for question in ([text,'换个例子，用一句英语说明，再让我试一试。'] if continuous else [text]):
             key=classroom.route_skill(question,skill if not history else '',history)
             tasklog.step('连续追问' if history else '小禾固定示例',teaching.basics[key][1])
-            result=classroom.hint(question,None,c,allowed=teaching.student_skills[key][2].split(),skill=key,history=history)
+            try:
+                result=classroom.hint(question,None,c,allowed=teaching.student_skills[key][2].split(),skill=key,history=history)
+            except HTTPException as exc:
+                if exc.status_code not in (502,503,504):
+                    raise
+                task.status='failed'
+                results.append(dict(source='实测失败',text=exc.detail))
+                break
             results.append(result)
             if result.get('source')!='小禾 AI 讲解':
                 break
             history.append(dict(question=question,skill=key,reply=result['text'],follow_up=result.get('follow_up',''),page=None))
         diagnosis=next((s['diagnosis'] for s in reversed(task.steps) if 'diagnosis' in s),None)
-        return dict(result,model=c.model,diagnosis=diagnosis,rounds=results,task_id=task.fields['id'])
+        return dict(results[-1],model=c.model,diagnosis=diagnosis,rounds=results,task_id=task.fields['id'])
 
 
 

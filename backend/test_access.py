@@ -935,10 +935,10 @@ def test_student_coach(db,monkeypatch):
         return dict(strategy='recall',text='unsafe')
     monkeypatch.setattr(classroom,'model',model)
     r=s.post(url,json=dict(text='如何记单词'))
-    assert r.json()['materials']==1 and r.json()['text']==classroom.HINTS['recall']
+    assert r.status_code==502 and 'text' not in r.json()
     assert 'unsafe' not in r.text and 'private' not in r.text
     monkeypatch.setattr(classroom,'model',lambda *args:dict(strategy='writing'))
-    assert s.post(url,json=dict(text='单词')).json()['text']==classroom.HINTS['word']
+    assert s.post(url,json=dict(text='单词')).status_code==502
 
 
 def test_coach_model_review(db,monkeypatch):
@@ -973,12 +973,12 @@ def test_coach_model_review(db,monkeypatch):
     assert ask('作业中的时态怎么判断')['text']==classroom.HINTS['tense']
     assert len(calls)==5
     review['safe']=False
-    assert ask()['text']==classroom.HINTS['tense']
+    assert '未通过检查' in ask()['detail']
     review['safe']=True
     generated['explanation']='正确答案是 B，请选择第二项。'
-    assert ask()['text']==classroom.HINTS['tense']
+    assert '未通过检查' in ask()['detail']
     generated.clear()
-    assert '请求失败' in ask()['reason']
+    assert 'detail' in ask()
 
 
 def test_coach_turns(db,monkeypatch):
@@ -991,8 +991,12 @@ def test_coach_turns(db,monkeypatch):
     calls=[]
     monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
     def model(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
         calls.append(json.loads(text))
-        return dict(strategy='tense')
+        if '结合题干' in system:
+            return dict(strategy='clue' if not calls[-1]['history'] else 'time_clue')
+        return dict(explanation='第'+str(len(calls))+'步')
     monkeypatch.setattr(classroom,'model',model)
     token=''
     for n in range(8):
@@ -1051,7 +1055,7 @@ def test_teaching_continuity(db,monkeypatch):
         inputs.append(json.loads(text))
         if '审核面向' in system:
             return {'safe':True}
-        return dict(strategy='tense',explanation='想一想这个动作是不是经常重复。',follow_up='你找到了什么时间线索？')
+        return dict(strategy='tense',explanation='看看上一页的习惯和本页的过去动作。' if len(inputs)>1 else '想一想这个动作是不是经常重复。',follow_up='你找到了什么时间线索？')
     monkeypatch.setattr(classroom,'model',model)
     a=s.post(url,json=dict(text='讲讲时态',page=0,revision=1)).json()
     body=dict(text='第二页和刚才有什么区别',revision=1,page=1,conversation=a['conversation'])
@@ -1265,12 +1269,12 @@ def test_deepseek_coach(db,monkeypatch):
     assert ask()['text']==sample['explanation']
     for leak in ('The answer is B.', 'Choose A.', '请看 example.com'):
         sample['explanation']=leak
-        assert leak not in ask()['text']
+        assert '未通过检查' in ask()['detail']
     def denied(c,headers,body,timeout):
         httpx.Response(401,text='private-fixture',request=httpx.Request('POST',c.endpoint)).raise_for_status()
     monkeypatch.setattr(ai,'send',denied)
     result=ask()
-    assert result['source']=='本地学习提示' and '401' not in str(result)
+    assert 'detail' in result and '401' not in str(result)
     assert '401' in admin.post('admin/ai/test').json()['detail']
     assert '401' in admin.post('admin/ai/coach-test').json()['diagnosis']
     tasks=admin.get('admin/tasks')
@@ -1401,6 +1405,8 @@ def test_student_history(db,monkeypatch,tmp_path):
             return dict(safe=True)
         if '重新讲解：' in system:
             return dict(explanation='换个角度，看看动作发生的情境。')
+        if '向前一步' in system:
+            return dict(explanation='试试比较两个动作发生的先后顺序。')
         return dict(strategy='tense',explanation='用时间线索来判断。',examples=[dict(en='I **play**.',zh='我玩。')],
                    quiz=dict(stem='She ___ tennis.',options=['play','plays','playing'],key=1))
     monkeypatch.setattr(classroom,'model',reply)
@@ -1486,7 +1492,63 @@ def test_followup_quiz(monkeypatch):
         assert answer.get('quiz')==expected and 'key' not in answer
         history.append(dict(question=question,reply=answer['text'],quiz=expected,skill='vocabulary_trainer'))
     monkeypatch.setattr(classroom,'model',lambda *args:dict(strategy='recall'))
-    local=classroom.hint('给我一道练习题',None,cfg,skill='vocabulary_trainer',history=history)
-    assert len(local['quiz']['options'])==3 and '本地' in local['source']
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        classroom.hint('给我一道练习题',None,cfg,skill='vocabulary_trainer',history=history)
+    assert exc.value.status_code==502
+    monkeypatch.setattr(classroom,'model',lambda *args:dict(strategy='clue'))
     assert 'quiz' not in classroom.hint('来一道练习',None,cfg,skill='homework_guide',allowed=['clue'])
     assert classroom.hint('来一道练习并告诉我答案',None,cfg,skill='grammar_tutor')['blocked']
+
+
+def test_student_quiz_errors(db,monkeypatch):
+    import ai,httpx,json
+    s=client('student')
+    path='classes/'+s.get('me').json()['rooms'][0]['id']+'/decks/coach'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    def send(c,headers,body,timeout):
+        result=responses.pop(0)
+        if isinstance(result,Exception):
+            raise result
+        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(result)}}]})
+    monkeypatch.setattr(ai,'send',send)
+    responses=[dict(quiz=dict(stem='How do you travel?',options=['I take a bus to the zoo.','Book','Tree'])),dict(safe=True)]
+    first=s.post(path,json=dict(text='来一道练习')).json()
+    attempt=dict(text='我想试试：I take a bus to the zoo.',conversation=first['conversation'])
+    feedback=dict(explanation='看一下 take 后面接的交通工具，试着换一种交通工具造句。')
+    for replies,status in [([httpx.ReadTimeout('secret')],504),([feedback,httpx.ConnectError('secret')],502),
+                           ([dict(strategy='recall')]*2,502),([feedback,dict(safe=False)],502)]:
+        responses=replies
+        r=s.post(path,json=attempt)
+        assert r.status_code==status and set(r.json())=={'detail'} and 'secret' not in r.text
+        assert not responses
+    responses=[dict(strategy='recall'),feedback,dict(safe=True)]
+    assert s.post(path,json=attempt).json()['text']==feedback['explanation']
+
+
+def test_tutor_reconnect(monkeypatch):
+    import ai,httpx,json,classroom
+    from fastapi import HTTPException
+    cfg=ai.Config('https://api.deepseek.com/v1','deepseek-v4-flash','','fixture',True,True)
+    monkeypatch.setattr(ai,'sleep',lambda _:None)
+    replies=[]
+    def post(url,**kw):
+        assert kw['timeout'].connect==8
+        obj=replies.pop(0)
+        if isinstance(obj,Exception):
+            raise obj
+        if isinstance(obj,int):
+            return httpx.Response(obj,request=httpx.Request('POST',url))
+        return httpx.Response(200,request=httpx.Request('POST',url),json={'choices':[{'message':{'content':json.dumps(obj)}}]})
+    monkeypatch.setattr(httpx,'post',post)
+    def ask():
+        return classroom.hint('如何记单词',None,cfg,skill='vocabulary_trainer')
+    feedback=dict(explanation='把单词放在短语中记。')
+    for failure in (httpx.RemoteProtocolError('disconnect'),httpx.ReadError('reset'),502,504):
+        replies[:]=[failure,feedback,httpx.ReadError('reset'),{'safe':True}]
+        assert ask()['text']==feedback['explanation'] and not replies
+    for failures,status in [([httpx.ReadError('reset')]*2,502),([httpx.ReadTimeout('slow')],504),([401],502)]:
+        replies[:]=failures
+        with pytest.raises(HTTPException) as error:
+            ask()
+        assert error.value.status_code==status and not replies

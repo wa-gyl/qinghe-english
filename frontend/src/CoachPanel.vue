@@ -69,6 +69,13 @@ async function ask(text=question.value,method=skill.value,redo=false){
  const sent=text.trim()
  if(!sent||props.disabled||saving.value||pending.value)return
  const request=new AbortController()
+ const timer=window.setTimeout(()=>{
+  if(controller!==request||!pending.value)return
+  stop()
+  error.value='等待回复超时，请稍后重试。'
+  if(!redo)question.value=sent
+  nextTick(resize)
+ },90000)
  controller=request;pending.value=true;error.value='';panel.value='';waiting.value=sent;question.value=''
  scroll()
  try{
@@ -89,8 +96,11 @@ async function ask(text=question.value,method=skill.value,redo=false){
    finally{saving.value=false}
   }
  }catch(e){
-  if(!request.signal.aborted){error.value=(e as Error).message;question.value=sent}
- }finally{if(controller===request){stop();resize()}}
+  if(!request.signal.aborted){
+   error.value=e instanceof TypeError?'网络连接中断，请检查网络后重试。':e instanceof SyntaxError?'服务响应异常，请稍后重试。':(e as Error).message
+   if(!redo)question.value=sent
+  }
+ }finally{window.clearTimeout(timer);if(controller===request){stop();resize()}}
 }
 function exampleHtml(text:string,first:string){
  const html=md.renderInline(text)
@@ -188,7 +198,7 @@ defineExpose({ask})
        <div class="prose" v-html="md.render(r.text)"/>
        <div v-if="r.examples?.length" class="examples">
         <div v-for="e in r.examples">
-         <div><div lang="en" v-html="exampleHtml(e.en,r.examples[0].en)"/><small>{{e.zh}}</small></div>
+         <div><div lang="en" v-html="exampleHtml(e.en,r.examples[0].en)"/><small v-html="md.renderInline(e.zh)"/></div>
          <button :aria-label="'朗读 '+e.en" @click="speak(e.en)"><Volume2/></button>
         </div>
        </div>
@@ -219,7 +229,7 @@ defineExpose({ask})
     <small v-if="full">开启后从下一次回复开始保存，包含最近上下文。仅本人可查看，保留最近 50 轮，停止更新 30 天后过期。新建对话可切换保存方式。</small>
     <small>请勿输入个人信息。小禾会讲解方法，不代答。</small>
    </div>
-   <div v-if="error" role="alert">{{error}}<button @click="error=''">关闭</button></div>
+   <div v-if="error" role="alert">{{error}}<button v-if="question.trim()&&!pending&&!saving" @click="ask()">重新发送</button><button @click="error=''">关闭</button></div>
    <div class="composer">
     <button aria-label="学习工具" @click="menu('tools')"><Plus/></button>
     <textarea ref="field" v-model="question" rows="1" maxlength="400" aria-label="向小禾提问" :placeholder="skill?skills.find(s=>s.id===skill)?.name+'…':'问问小禾…'" @input="resize"

@@ -92,7 +92,7 @@ def track(member, kind, room=None):
         task.status = 'blocked' if code in (403, 423) else 'failed'
         task.steps[-1]['note'] = {
             403:'权限不足', 423:'测试期间暂停答疑', 422:'输入未通过检查',
-            502:'模型调用或结果校验失败', 503:'助手未启用或未配置'
+            502:'模型调用或结果校验失败', 503:'助手未启用或未配置', 504:'模型请求超时'
         }.get(code, '执行异常，请检查服务状态')
         raise
     finally:
