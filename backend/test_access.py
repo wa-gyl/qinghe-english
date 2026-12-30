@@ -1221,3 +1221,83 @@ def test_tailored(db,monkeypatch):
     assert s.post(path+'/practice/'+run+'/submit',json=dict(answers=[2,1,2])).json()['scores']==[True]*3
     assert not s.get(assigned).json()
     assert next(t for t in p.get(person).json()['topics'] if t['name']=='时态')['practice']['passed']==3
+
+
+def test_deepseek_coach(db,monkeypatch):
+    import ai,httpx,json
+    admin,student=client('admin'),client('student')
+    room=student.get('me').json()['rooms'][0]['id']
+    coach=f'classes/{room}/decks/coach'
+    for key,value in dict(AI_CHAT_URL='https://api.deepseek.com/chat/completions',
+                          AI_MODEL='deepseek-v4-flash',AI_KEY='private-fixture',TUTOR_AI='1').items():
+        monkeypatch.setenv(key,value)
+    sample=dict(strategy='tense',explanation='一般现在时表示习惯。比如 I walk to school every day.',
+                follow_up='你能找到 every day 这样的时间词吗？')
+    def reply(c,headers,body,timeout):
+        assert timeout==60 and body['thinking']=={'type':'disabled'}
+        obj={'safe':True} if '审核面向' in body['messages'][0]['content'] else sample
+        content='```json\n'+json.dumps(obj)+'\n```'
+        return httpx.Response(200,json={'choices':[{'message':{'content':content}}]})
+    monkeypatch.setattr(ai,'send',reply)
+    def ask():
+        return student.post(coach,json=dict(text='怎样判断时态？')).json()
+    assert ask()['text']==sample['explanation']
+    for leak in ('The answer is B.', 'Choose A.', '请看 example.com'):
+        sample['explanation']=leak
+        assert leak not in ask()['text']
+    def denied(c,headers,body,timeout):
+        httpx.Response(401,text='private-fixture',request=httpx.Request('POST',c.endpoint)).raise_for_status()
+    monkeypatch.setattr(ai,'send',denied)
+    result=ask()
+    assert result['source']=='本地学习提示' and '401' not in str(result)
+    assert '401' in admin.post('admin/ai/test').json()['detail']
+    assert '401' in admin.post('admin/ai/coach-test').json()['diagnosis']
+    tasks=admin.get('admin/tasks')
+    assert 'private-fixture' not in tasks.text and '怎样判断时态' not in tasks.text
+    assert '401' in str(admin.get('admin/tasks?kind=tutor').json()['items'][0]['steps'])
+    assert student.get('admin/tasks').status_code==403
+
+
+def test_chat_diagnostics(monkeypatch):
+    import ai,httpx
+    config=ai.Config('https://example.org/chat','demo','','secret',True,True)
+    def send(c,headers,body,timeout):
+        assert timeout==20 and 'thinking' not in body
+        raise httpx.ReadTimeout('private-fixture')
+    monkeypatch.setattr(ai,'send',send)
+    with pytest.raises(ai.ModelError,match='超时'):
+        ai.chat('test','test',config=config)
+    for content,reason in [('', '正文'),('not-json','JSON'),('[]','对象')]:
+        with pytest.raises(ai.ModelError,match=reason):
+            ai.parse_reply(httpx.Response(200,json={'choices':[{'message':{'content':content}}]}))
+    with pytest.raises(ai.ModelError,match='截断'):
+        ai.parse_reply(httpx.Response(200,json={'choices':[{'finish_reason':'length'}]}))
+
+
+def test_bilingual_examples(monkeypatch):
+    import classroom,ai
+    cfg=ai.Config('https://example.org/chat','demo','','fixture',True,True)
+    def reply(system,*args,**kwargs):
+        if '审核面向' in system:
+            return {'safe':True}
+        return dict(strategy='tense',explanation="看时间线索。It's cold today.",follow_up='Which word shows time?')
+    monkeypatch.setattr(ai,'chat',reply)
+    def ask(question):
+        return classroom.hint(question,None,cfg,skill='grammar_tutor',allowed=['tense'])
+    assert "It's cold" in ask('Can you show an example with the word cold?')['text']
+    for question in ('Exam question','考试题','A. hot B. cold','我的作业'):
+        assert ask(question)['text']==classroom.HINTS['tense']
+
+
+def test_deepseek_format_retry(monkeypatch):
+    import ai,httpx
+    cfg=ai.Config('https://api.deepseek.com/chat/completions','deepseek-v4-flash','','fixture',True,True)
+    calls=[]
+    def send(c,headers,body,timeout):
+        calls.append('response_format' in body)
+        if len(calls)==1:
+            httpx.Response(400,text='response_format not supported',request=httpx.Request('POST',c.endpoint)).raise_for_status()
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{"ok":true}'}}]})
+    monkeypatch.setattr(ai,'send',send)
+    assert ai.chat('test','ping',config=cfg)=={'ok':True}
+    assert calls==[True,False]

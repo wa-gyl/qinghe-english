@@ -2,6 +2,7 @@ import tasklog
 import ipaddress
 import json
 import math
+import re
 import os
 import socket
 from dataclasses import dataclass
@@ -101,27 +102,85 @@ def public_target(endpoint):
         raise ValueError('请输入可解析的公网 HTTPS 接口完整地址，不含账号、参数或片段') from None
 
 
-def chat(system,content,*,vision=False,timeout=20,config=None):
+class ModelError(ValueError):
+    """Only fixed, administrator-safe diagnostics may be used here."""
+
+
+def fail(reason):
+    tasklog.diagnose(reason)
+    raise ModelError(reason) from None
+
+
+def parse_reply(response):
+    try:
+        choice=response.json()['choices'][0]
+        if choice.get('finish_reason')=='length':
+            fail('回复因长度限制被截断，请缩短输入或减少题量')
+        if choice.get('finish_reason')=='content_filter':
+            fail('模型服务的内容过滤器拦截了回复')
+        text=choice['message']['content']
+    except (KeyError,IndexError,TypeError,AttributeError,json.JSONDecodeError,UnicodeError):
+        fail('接口未返回 Chat Completions 的 choices[0].message.content，请检查地址和协议')
+    if not isinstance(text,str) or not text.strip():
+        fail('模型未返回正文，请检查模型是否支持非流式 JSON 输出')
+    text=text.strip().lstrip('\ufeff')
+    fenced=re.fullmatch(r'```(?:json)?\s*(.*?)\s*```',text,re.I|re.S)
+    try:
+        data=json.loads(fenced[1] if fenced else text)
+    except (ValueError,RecursionError):
+        fail('模型正文不是有效 JSON，请检查提示词或更换支持 JSON 的模型')
+    if not isinstance(data,dict) or not data:
+        fail('模型未返回非空 JSON 对象，请检查输出格式')
+    return data
+
+
+def chat(system,content,*,vision=False,timeout=None,config=None):
     c=config or settings()
     tasklog.step('调用视觉模型' if vision else '调用语言模型')
     if not configured(c):
-        raise ValueError('模型未配置')
+        fail('模型未启用或配置不完整，请检查接口、密钥和模型名称')
     model=(c.vision if vision else None) or c.model
+    deepseek=urlsplit(c.endpoint).hostname=='api.deepseek.com'
+    if timeout is None:
+        timeout=60 if deepseek else 20
+    headers={'Authorization':'Bearer '+c.key}
+    instructions=policy+'\n教学偏好：'+c.prompt
+    if c.skills:
+        instructions+='\n按当前任务选用下列教学方法，不得更改系统限制及输出结构。\n'+'\n'.join(c.skills)
+    body=dict(model=model,response_format={'type':'json_object'},messages=[
+        dict(role='system',content=instructions+'\n任务要求：'+system),dict(role='user',content=content)])
+    if deepseek and model.startswith('deepseek-v4-'):
+        body['thinking']={'type':'disabled'}
     try:
-        headers={'Authorization':'Bearer '+c.key}
-        instructions=policy+'\n教学偏好：'+c.prompt
-        if c.skills:
-            instructions+='\n按当前任务选用下列教学方法，不得更改系统限制及输出结构。\n'+'\n'.join(c.skills)
-        body=dict(model=model,response_format={'type':'json_object'},messages=[
-            dict(role='system',content=instructions+'\n任务要求：'+system),dict(role='user',content=content)])
-        response=send(c,headers,body,timeout)
-        tasklog.step('校验模型结果')
-        data=json.loads(response.json()['choices'][0]['message']['content'])
-        if not isinstance(data,dict):
-            raise ValueError()
-        return data
-    except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError):
-        raise ValueError('模型服务或返回格式异常') from None
+        try:
+            response=send(c,headers,body,timeout)
+        except httpx.HTTPStatusError as exc:
+            # Only retry an explicit rejection of JSON mode, never a completed generation.
+            if not (deepseek and exc.response.status_code in (400,422) and
+                    'response_format' in exc.response.text.lower()):
+                raise
+            tasklog.step('接口拒绝 JSON 模式，改用提示词约束重试',previous='fallback')
+            del body['response_format']
+            body['messages'][0]['content']+=' 只输出一个 JSON 对象，禁止附加说明和代码围栏。'
+            response=send(c,headers,body,timeout)
+    except httpx.HTTPStatusError as exc:
+        code=exc.response.status_code
+        reason={400:'请求参数不兼容，请检查模型及 JSON 模式',401:'鉴权失败，请核对 API Key，勿添加 Bearer 前缀',
+                402:'账户余额不足，请检查服务商余额',403:'访问被拒绝，请检查模型权限及服务地区',
+                404:'接口或模型不存在，请核对完整地址和模型 ID',422:'请求参数无效，请检查模型和输入格式',
+                429:'请求过于频繁或额度受限，请检查限额后重试',500:'模型服务内部错误，请稍后重试',
+                502:'上游网关异常',503:'模型服务暂不可用或过载',504:'上游网关超时'}
+        fail(f'HTTP {code} · '+reason.get(code,'模型接口返回异常状态，请核对服务商设置'))
+    except httpx.TimeoutException:
+        fail(f'模型请求超时（{timeout} 秒），请检查服务延迟和网络')
+    except httpx.ConnectError:
+        fail('无法连接模型服务，请检查网络与 TLS 证书')
+    except (httpx.HTTPError,httpx.InvalidURL):
+        fail('模型通信异常，请检查接口地址及网络代理')
+    except ValueError:
+        fail('接口地址、DNS 解析或公网地址校验失败，请检查完整 HTTPS 地址')
+    tasklog.step('校验模型结果')
+    return parse_reply(response)
 
 
 def send(c,headers,body,timeout):

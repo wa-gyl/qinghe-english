@@ -21,7 +21,7 @@ async function run(action:'load'|'save'|'test'|'inherit'|'preferences'|'tutor'|'
   if(action==='tutor'||action==='speaking'){
    const r=await props.api('admin/ai/coach-test?agent='+action,{})
    error.value=!r.follow_up
-   msg.value=r.model+' · '+r.source+' · '+(r.follow_up?r.text+' '+r.follow_up:r.reason||'未生成合格讲解，请检查助手提示词或任务日志。')
+   msg.value=r.model+' · '+r.source+' · '+(r.follow_up?r.text+' '+r.follow_up:r.diagnosis||r.reason||'未生成合格讲解，请检查助手提示词或任务日志。')
    return
   }
   if(action==='test'){
@@ -78,7 +78,7 @@ onMounted(()=>run('load'))
       <button type="button" :disabled="dirty||!!saved.coach[key]" @click="run(key)">实测{{names[key]}}</button>
       <small>{{saved.coach[key]||'配置就绪，尚需实测'}}</small>
      </div>
-     <small>使用固定示例，每次最多调用两次文本模型，不读取学生资料。</small>
+     <small>使用固定示例，分别测试讲解和复核，遇到 JSON 模式不兼容时可能重试，不读取学生资料。</small>
     </div>
     <fieldset v-if="!main" class="prefs" :disabled="dirty">
      <label class="toggle"><input type="checkbox" v-model="form.active">启用{{names[agent]}}</label>
@@ -102,6 +102,7 @@ onMounted(()=>run('load'))
     <form @submit.prevent="run('save')" @input="dirty=true"><fieldset :disabled="changed">
      <label>API 接口地址<input required type="url" v-model.trim="form.endpoint" :placeholder="ranker?'https://api.example.com/v1/rerank':vector?'https://api.example.com/v1/embeddings':'https://api.example.com/v1/chat/completions'"></label>
      <small>填写完整公网 HTTPS 地址，默认端口。首次单独配置或更换地址须填写密钥。</small>
+     <small v-if="!service">DeepSeek 官方接口填写 https://api.deepseek.com/chat/completions，文本模型可用 deepseek-v4-flash。</small>
      <label>API Key<input type="password" autocomplete="new-password" :required="!custom||!saved.has_key||form.endpoint!==saved.endpoint" v-model.trim="key" :placeholder="custom&&saved.has_key?'已加密保存，留空保留原密钥':'不含 Bearer 前缀'"></label>
      <div class="models">
       <label>{{ranker?'重排序模型':vector?'向量模型':'文本模型'}}<input required maxlength="90" v-model.trim="form.model" placeholder="服务商提供的模型 ID"></label>

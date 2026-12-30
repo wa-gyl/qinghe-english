@@ -250,7 +250,7 @@ def inherit(agent:str,m=ME,db=DB):
 def coach_test(agent:str='tutor',m=ME,db=DB):
     admin(m)
     require(agent in ('tutor','speaking'))
-    with tasklog.track(m,'test'):
+    with tasklog.track(m,'test') as task:
         c=ai.settings(db,m.org,agent)
         reason=classroom.coach_unavailable(c)
         if reason:
@@ -260,6 +260,7 @@ def coach_test(agent:str='tutor',m=ME,db=DB):
             raise HTTPException(422,teaching.basics[skill][1]+'技能已停用')
         tasklog.step('小禾固定示例',teaching.basics[skill][1])
         result=classroom.hint(text,None,c,allowed=teaching.student_skills[skill][2].split(),skill=skill)
+        result['diagnosis']=next((s['diagnosis'] for s in reversed(task.steps) if 'diagnosis' in s),None)
         return dict(result,model=c.model)
 
 
@@ -281,6 +282,9 @@ def ai_test(agent:str="default",m=ME,db=DB):
             c.skills=()
             if ai.chat('仅返回 JSON 对象 {"ok":true}', 'ping',config=c).get('ok') is True:
                 return {'ok':True}
+            ai.fail('接口已连接，但未按测试要求返回 {"ok":true}')
+        except ai.ModelError as exc:
+            raise HTTPException(502,str(exc))
         except ValueError:
             pass
         raise HTTPException(502,'请检查接口地址、密钥、模型名称及接口响应格式')

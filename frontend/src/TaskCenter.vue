@@ -4,7 +4,7 @@ import {Workflow,Clock3,ChevronRight} from 'lucide-vue-next'
 const props=defineProps<{api:(path:string)=>Promise<any>,epoch:number}>()
 const states:Record<string,string>={running:'运行中',success:'已完成',failed:'失败',fallback:'本地回退',blocked:'已拦截',stale:'长时间无更新'}
 const roles:Record<string,string>={admin:'管理员',teacher:'教师',student:'学生',parent:'家长'}
-type Step={name:string,note:string,status:string,offset:number,ms?:number}
+type Step={diagnosis?:string,name:string,note:string,status:string,offset:number,ms?:number}
 type Task={id:string,kind:string,room?:string,actor?:string,role:string,status:string,started:string,elapsed:number,steps:Step[]}
 const kinds=ref<Record<string,string>>({}),items=ref<Task[]>([])
 const status=ref(''),kind=ref(''),page=ref(1),more=ref(false),chosen=ref('')
@@ -52,6 +52,7 @@ onUnmounted(()=>{clearInterval(timer);request++})
    <h3>{{kinds[active.kind]}} <span :class="active.status">{{states[active.status]}}</span></h3>
    <p>{{roles[active.role]}} {{active.actor}} {{active.room}} · {{time(active.started)}}</p>
    <small>任务编号 {{active.id}}</small>
+   <p class="diagnosis" v-for="(s,i) in active.steps.filter(x=>x.diagnosis)" :key="i"><b>{{s.name}}</b> · {{s.diagnosis}}</p>
    <h4><Clock3/> 执行流程 · {{duration(active.elapsed)}}</h4>
    <ol>
     <li v-for="(s,i) in active.steps" :key="i" :class="s.status==='running'?active.status:s.status">
@@ -71,6 +72,7 @@ onUnmounted(()=>{clearInterval(timer);request++})
 </template>
 <style scoped>
 .tasks{padding:20px}
+.diagnosis{padding:12px 14px;background:#fff2dc;color:#873d0b;border-radius:12px;overflow-wrap:anywhere}
 .tools,h3,h4,.paging{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 h3{margin:0 auto 0 0}
 .tools{margin-bottom:18px}

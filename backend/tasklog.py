@@ -53,6 +53,12 @@ def step(name, note='', previous='success'):
     task.save()
 
 
+def diagnose(reason):
+    task=current.get()
+    if task and task.steps:
+        task.steps[-1]['diagnosis']=reason
+
+
 def block(reason):
     step(reason)
     if current.get():
