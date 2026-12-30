@@ -7,7 +7,9 @@ import {computed,ref,onBeforeUnmount,watch} from 'vue'
 import {Volume2,Mic,Pause,ChevronLeft,ChevronRight,Upload,BookOpen} from 'lucide-vue-next'
 type Item={id:string,filename:string,published:boolean,revision:number,position:number|null}
 type Deck=Item & {title:string,pages:{text:string,script:string,approved:boolean}[],source:{text:string,restricted:boolean}[],voice:string,accent:string,speed:number,offset_char:number}
-const props=defineProps<{initial?:string,room:string,teacher:boolean,api:(url:string,body?:object,method?:string)=>Promise<any>,epoch:number}>()
+const chat=ref(true)
+defineEmits<{home:[]}>()
+const props=defineProps<{studentName:string,initial?:string,room:string,teacher:boolean,api:(url:string,body?:object,method?:string,signal?:AbortSignal)=>Promise<any>,epoch:number}>()
 const coach=ref<InstanceType<typeof CoachPanel>>()
 const skills=ref<{id:string,name:string}[]>([])
 const live=ref(false)
@@ -151,30 +153,31 @@ async function record(){
   timeout=window.setTimeout(stopRecord,60000)
  }catch{stream.getTracks().forEach(t=>t.stop());throw Error('无法启动录音')}
 }
-async function ask(text:string,skill:string,conversation:string){
+async function ask(text:string,skill:string,conversation:string,redo=false,signal?:AbortSignal){
  const d=deck.value
  asking.value=true;status.value='思考中'
  try{
-  return d?await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text,skill,conversation})
-          :await props.api(base+'/coach',{text,skill,conversation})
+  return d?await props.api(base+'/'+d.id+'/ask',{revision:d.revision,page:idx.value,text,skill,conversation,redo},'POST',signal)
+          :await props.api(base+'/coach',{text,skill,conversation,redo},'POST',signal)
  }finally{asking.value=false;status.value='准备好了'}
 }
 </script>
 <template>
-<section class="lesson">
+<Teleport to="body" v-if="!teacher&&!deck">
+<CoachPanel v-show="chat" full :active="chat" :student-name="studentName" :base="base+'/coach/history'" :api="api"
+ :skills="skills" :send="ask" @library="chat=false" @home="$emit('home')"/>
+</Teleport>
+<section v-show="teacher||deck||!chat" class="lesson">
+<button v-if="!teacher&&!deck" :disabled="live" @click="chat=true">返回小禾对话</button>
 <div class="line"><h3><BookOpen/> {{teacher?'教学课件':'小禾 AI 课堂'}}</h3>
 <button v-if="deck" :disabled="busy" @click="leave()&&run(async()=>{await save();close();await refresh()})">返回课件列表</button>
 <button v-else @click="run(refresh)">刷新</button></div>
 <p v-if="busy||msg" role="status">{{busy?'正在处理…':msg}}</p>
-<VoiceLab v-if="!teacher&&(!deck||page)" :key="(deck?.id||'home')+idx" :api="api" :base="base"
+<VoiceLab v-if="!teacher&&(!deck?!chat:page)" :key="(deck?.id||'home')+idx" :api="api" :base="base"
  :lesson="deck&&page?{id:deck.id,revision:deck.revision,page:idx,text:page.text}:undefined"
  :accent="accent" :voice="voice" :speed="speed" :disabled="busy||asking||recording||speaking" @active="live=$event"/>
 <fieldset :disabled="busy||asking||live">
 <template v-if="!deck">
-<div v-if="!teacher" class="companion">
- <FoxBuddy :mode="asking?'think':'idle'"/>
- <CoachPanel :skills="skills" :send="ask"/>
-</div>
 <h3 v-if="!teacher">班级课件</h3>
 <label class="upload" v-if="teacher"><Upload/> 上传 PPT 或 PPTX · 最大 32 MB<input type="file" accept=".ppt,.pptx" @change="upload"></label>
 <p v-if="!list.length">当前班级暂无课件。</p>
@@ -233,12 +236,6 @@ async function ask(text:string,skill:string,conversation:string){
 </section>
 </template>
 <style scoped>
-.companion{display:grid;align-items:start;grid-template-columns:auto minmax(0,1fr);background:linear-gradient(120deg,#e5f7ff,#ebfbf3);border-radius:18px;gap:18px;padding:20px;margin:12px 0 24px}
 .lesson aside .coach{margin-top:18px}
-@media(max-width:620px){
- .companion{display:block;padding:14px}
- .companion .buddy{display:none}
-}
-
 .lesson{overflow-wrap:anywhere}fieldset{border:0;margin:0;padding:0;min-width:0}.line,.controls,.entry,h3,.check,.upload{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.line{justify-content:space-between;margin:10px 0}h3{margin:0}button,a{font-size:15px;color:#00745c}button{display:inline-flex;margin:4px 0}.green,.active{background:#00765e;color:white}.entry{width:100%;text-align:left;border-bottom:1px solid #d9eae4;padding:18px 5px}.entry span{flex:1}.upload,.practice,.script{background:#f2f7f6;border-radius:12px;padding:16px}.upload{margin-bottom:16px}.columns{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:22px}.slide{background:#dbf6ec;padding:26px;border-radius:18px;align-self:start;margin-top:14px}pre,.script{white-space:pre-wrap;line-height:1.7}.slide pre{font:600 22px/1.65 system-ui;max-height:405px;overflow:auto}.script{font-size:16px;color:#193b43}textarea,input:not([type=checkbox]),select{display:block;border:1px solid #cfdfda;border-radius:10px;font:inherit;width:100%;padding:10px;margin-top:7px}textarea{min-height:112px}input[type=checkbox]{flex:none;accent-color:teal;width:20px;height:20px}.controls select{width:auto;max-width:100%;flex:1;min-width:79px}.controls select:nth-child(2){flex:2}audio{width:100%}p[role=status]{color:#805115;background:#fff6de;padding:12px}@media(max-width:730px){.lesson{padding:14px}.columns{grid-template-columns:minmax(0,1fr)}.slide{padding:16px}.slide pre{font-size:19px}.controls select{font-size:13px;padding:6px}}
 </style>

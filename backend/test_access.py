@@ -1324,6 +1324,8 @@ def test_deepseek_transport_and_conversation(db,tmp_path,monkeypatch):
         else:
             assert '语法线索' in system and '单词记忆：' not in system
             result=dict(strategy='tense',explanation='表示习惯。I play every day.',follow_up='时间线索在哪里？')
+            if len(calls)==3:
+                result=dict(strategy='tense',explanation='对比已结束的动作。We visited Beijing yesterday.',follow_up='动作结束了吗？')
         return httpx.Response(200,request=httpx.Request('POST',url),json=dict(
             choices=[dict(message=dict(content=json.dumps(result)))],usage=dict(prompt_tokens=12,completion_tokens=9)))
     monkeypatch.setattr(httpx,'post',post)
@@ -1363,3 +1365,64 @@ def test_coach_routing():
     assert route_skill('单词错题复习','',history)=='mistake_review'
     assert route_skill('单词错题复习','vocabulary_trainer',history)=='vocabulary_trainer'
     assert route_skill('读课文','lesson_tutor',history,True)=='homework_guide'
+
+
+def test_student_history(db,monkeypatch,tmp_path):
+    import ai,classroom
+    monkeypatch.setattr(ai,'key_file',tmp_path/'key')
+    s,p,t,other=map(client,['student','parent','teacher','student2'])
+    room=s.get('me').json()['rooms'][0]['id']
+    base=f'classes/{room}/decks/coach'
+    url=base+'/history'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    def reply(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        if '重新讲解：' in system:
+            return dict(explanation='换个角度，看看动作发生的情境。')
+        return dict(strategy='tense',explanation='用时间线索来判断。',examples=[dict(en='I **play**.',zh='我玩。')],
+                   quiz=dict(stem='She ___ tennis.',options=['play','plays','playing'],key=1))
+    monkeypatch.setattr(classroom,'model',reply)
+    a=s.post(base,json=dict(text='怎样判断时态')).json()
+    assert 'key' not in a['quiz'] and not s.get(url).json()
+    redo=s.post(base,json=dict(text='怎样判断时态',conversation=a['conversation'],redo=True)).json()
+    assert redo['text']=='换个角度，看看动作发生的情境。'
+    data=s.post(url,json=dict(conversation=a['conversation'])).json()
+    path=url+'/'+data['id']
+    assert b'play' not in bytes(query(db,'SELECT transcript FROM coach_threads').one().transcript)
+    for c in (p,t,other):
+        assert c.get(path).status_code==403
+        assert c.delete(path).status_code==403
+    assert s.put(path,json=dict(title='我的复习')).is_success
+    assert s.get(url).json()[0]['title']=='我的复习'
+    r=s.get(path).json()
+    assert r['turns'][0]['examples']==a['examples']
+    b=s.post(base,json=dict(text='下一步呢？',conversation=r['conversation'])).json()
+    assert b['text']!=a['text']
+    save=dict(conversation=b['conversation'],thread=data['id'],version=1)
+    assert s.post(url,json=save).is_success and s.post(url,json=save).status_code==409
+    assert len(s.get(path).json()['turns'])==2
+    assert s.delete(path).is_success and not s.get(url).json()
+    assert s.post(url,json=dict(conversation='invalid')).status_code==409
+    assert s.post(url,json=dict(conversation=a['conversation'])).is_success
+    query(db,"UPDATE coach_threads SET updated=now()-interval '31 days'")
+    assert not s.get(url).json()
+
+
+def test_teaching_progress(monkeypatch):
+    import ai,classroom
+    cfg=ai.Config('https://example.org','demo','','fixture',True,True)
+    history=[dict(question='时态',reply='先找到时间词，再观察动词。',follow_up='你发现什么？')]
+    calls=[]
+    def answer(system,text,config):
+        calls.append(system)
+        if '审核面向' in system:
+            return {'safe':True}
+        if len(calls)==1:
+            return dict(strategy='tense',explanation=history[0]['reply'])
+        return dict(strategy='tense',explanation='**再看主语**。\n\n|主语|动作|\n|---|---|\n|She|walks|',follow_up='你发现什么？')
+    monkeypatch.setattr(classroom,'model',answer)
+    r=classroom.hint('下一步呢？',None,cfg,skill='grammar_tutor',history=history)
+    assert '向前一步' in calls[0] and len(calls)==3 and 'walks' in r['text'] and 'follow_up' not in r
+    assert '换一种' in classroom.teaching_move('没听懂',history)
+    assert '换一种' in classroom.teaching_move('没懂',history)

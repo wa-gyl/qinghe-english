@@ -268,9 +268,9 @@ def coach_test(agent:str='tutor',continuous:bool=False,m=ME,db=DB):
             tasklog.step('连续追问' if history else '小禾固定示例',teaching.basics[key][1])
             result=classroom.hint(question,None,c,allowed=teaching.student_skills[key][2].split(),skill=key,history=history)
             results.append(result)
-            if not result.get('follow_up'):
+            if result.get('source')!='小禾 AI 讲解':
                 break
-            history.append(dict(question=question,skill=key,reply=result['text'],follow_up=result['follow_up'],page=None))
+            history.append(dict(question=question,skill=key,reply=result['text'],follow_up=result.get('follow_up',''),page=None))
         diagnosis=next((s['diagnosis'] for s in reversed(task.steps) if 'diagnosis' in s),None)
         return dict(result,model=c.model,diagnosis=diagnosis,rounds=results,task_id=task.fields['id'])
 

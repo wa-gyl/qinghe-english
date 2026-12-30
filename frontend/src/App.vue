@@ -114,8 +114,8 @@ function canLeave(){return papers.value?.canLeave()!==false && lesson.value?.lea
 const epoch=ref(0)
 const resetting=ref(false)
 const admin=computed(()=>me.value?.role==='admin')
-async function api(path:string,body?:object,method=body?'POST':'GET'){
- const res=await fetch('/api/v1/'+path,{method,headers:{'Content-Type':body instanceof File?'application/octet-stream':'application/json','X-Qinghe':'1'},body:body instanceof File?body:JSON.stringify(body)})
+async function api(path:string,body?:object,method=body?'POST':'GET',signal?:AbortSignal){
+ const res=await fetch('/api/v1/'+path,{signal,method,headers:{'Content-Type':body instanceof File?'application/octet-stream':'application/json','X-Qinghe':'1'},body:body instanceof File?body:JSON.stringify(body)})
  const v=await res.json()
  if(res.status===401)clear()
  if(!res.ok)throw Object.assign(Error(typeof v.detail==='string'?v.detail:'请检查输入内容'),{fields:v.fields})
@@ -204,7 +204,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
  :report="report?.data"/>
 <TaskCenter v-if="admin&&page==='tasks'" :api="api" :epoch="epoch"/>
 <AiStatus v-show="page==='ai'" v-if="admin" :api="api"/>
-<Classroom :initial="deckId" ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
+<Classroom :student-name="me.name" @home="visit('home')" :initial="deckId" ref="lesson" v-if="classroom&&room" :key="room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
 <div class="shortcuts" v-if="page==='ai'&&!admin&&current?.permissions?.includes('publish')">
 <button @click="studio?.prepare()"><BookOpen/>智能备课</button>

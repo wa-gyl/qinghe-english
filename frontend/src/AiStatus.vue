@@ -20,15 +20,15 @@ async function run(action:'load'|'save'|'test'|'inherit'|'preferences'|'tutor'|'
  try{
   if(action==='continuous'){
    const r=await props.api('admin/ai/coach-test?agent=tutor&continuous=true',{})
-   error.value=r.rounds.length!==2||!r.follow_up
+   error.value=r.rounds.length!==2||r.source!=='小禾 AI 讲解'
    msg.value=r.model+' · '+r.rounds.map((x:{text:string,follow_up?:string,source:string},i:number)=>
      '第 '+(i+1)+' 轮 · '+x.source+' · '+x.text+' '+(x.follow_up||'')).join(' / ')+(r.diagnosis?' · '+r.diagnosis:'')
    return
   }
   if(action==='tutor'||action==='speaking'){
    const r=await props.api('admin/ai/coach-test?agent='+action,{})
-   error.value=!r.follow_up
-   msg.value=r.model+' · '+r.source+' · '+(r.follow_up?r.text+' '+r.follow_up:r.diagnosis||r.reason||'未生成合格讲解，请检查助手提示词或任务日志。')
+   error.value=r.source!=='小禾 AI 讲解'
+   msg.value=r.model+' · '+r.source+' · '+(r.source==='小禾 AI 讲解'?r.text+' '+(r.follow_up||''):r.diagnosis||r.reason||'未生成合格讲解，请检查助手提示词或任务日志。')
    return
   }
   if(action==='test'){
