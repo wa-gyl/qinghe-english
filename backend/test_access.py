@@ -128,6 +128,19 @@ def test_progress(db):
     assert t.put(path+'?filename=a.pdf',content=b'bad').status_code==422
     assert t.put(path+'?filename=a.pdf',content=b'%PDF-test').is_success
     assert t.get(path).content==b'%PDF-test'
+    import io,zipfile
+    def package(name):
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
+            z.writestr(name,b'%PDF-test')
+        return buf.getvalue()
+    url=path+'?filename=教材.ZIP'
+    data=package('第一单元/课本.pdf')
+    assert s.put(url,content=data).status_code==403
+    assert t.put(url,content=data).is_success
+    for bad in (b'PKbad',package('../file.pdf'),package('/file.pdf')):
+        assert t.put(url,content=bad).status_code==422
+    assert t.get(path).content==data
     assert s.get(path).status_code==403
     assert client('other_teacher').get(path).status_code==403
     assert t.put(room+'/books/'+book).is_success
@@ -324,6 +337,11 @@ def test_insights(db):
     j=r.json()
     assert j['average']==0 and j['completion']==100 and j['accuracy']==0
     assert j['skills'][1]['n']==5
+    assert p.post(base+'/plan').status_code==403
+    assert p.post(base+'/plan?student='+other.get('me').json()['id']).status_code==403
+    assert '今晚 5 分钟' in p.post(base+'/plan?student='+sid).text
+    assert '随堂检查' in t.post(base+'/plan').text
+    assert '讲出依据' in t.post(base+'/plan?student='+sid).text
     assert [x['status'] for x in j['topics']]==['重点复习','样本不足']
     assert p.get(person+'&days=7').json()['assigned']==0
     assert p.get(person+'&output=pdf').content.startswith(b'%PDF')
@@ -357,6 +375,9 @@ def test_plan_filter(monkeypatch):
     monkeypatch.setattr(httpx,'post',mock)
     text=advice(report)['text']
     assert 'answer' not in text and '4 天' in text
+    parent=advice(report,audience='parent')
+    assert parent['days']==4 and '今晚' in parent['steps'][0][0]
+    assert 'answer' not in str(parent) and 'private-name' not in str(parent)
 
 
 def test_classroom(db):
@@ -1426,3 +1447,22 @@ def test_teaching_progress(monkeypatch):
     assert '向前一步' in calls[0] and len(calls)==3 and 'walks' in r['text'] and 'follow_up' not in r
     assert '换一种' in classroom.teaching_move('没听懂',history)
     assert '换一种' in classroom.teaching_move('没懂',history)
+
+
+def test_library_zip(db):
+    import io,zipfile
+    t,s=client('teacher'),client('student')
+    path='library/extract?filename=unit.ZIP'
+    def bundle(entries):
+        data=io.BytesIO()
+        with zipfile.ZipFile(data,'w') as z:
+            for name,raw in entries:
+                z.writestr(name,raw)
+        return data.getvalue()
+    doc=bundle([('word/document.xml','<doc><p><t>Hello class</t></p></doc>')])
+    data=bundle([('unit/B.docx',doc),('unit/A.docx',doc),('photo.jpg',b'ignored')])
+    assert s.post(path,content=data).status_code==403
+    r=t.post(path,content=data)
+    assert r.json()['text']=='【unit/A.docx】\nHello class\n\n【unit/B.docx】\nHello class'
+    for entries in [[('a.png',b'image')],[('a.docx',b'bad')],[('../a.docx',doc)],[(str(i)+'.docx',doc) for i in range(21)]]:
+        assert t.post(path,content=bundle(entries)).status_code==422

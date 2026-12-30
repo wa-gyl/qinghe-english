@@ -1,5 +1,8 @@
 import tasklog
 import io
+import stat
+import zipfile
+import zlib
 import json
 import math
 import re
@@ -28,7 +31,46 @@ class Resource(Share):
     lesson:UUID|None=None
 
 
+def validate_book_zip(data,preview=False):
+    # Validate a private original without unpacking anything onto disk.
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries=archive.infolist()
+            if len(entries)>500 or sum(e.file_size for e in entries)>128*1024**2:
+                raise HTTPException(422,'ZIP 最多 500 项，解压后总大小不能超过 128 MB')
+            for e in entries:
+                parts=e.filename.replace(chr(92),'/').split('/')
+                if not parts[0] or ':' in parts[0] or '..' in parts or stat.S_ISLNK(e.external_attr>>16):
+                    raise HTTPException(422,'ZIP 中含不安全的路径或链接')
+                if e.flag_bits & 1:
+                    raise HTTPException(422,'请先取消 ZIP 密码保护')
+                if e.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+                    raise HTTPException(422,'请使用普通 ZIP 压缩方式')
+            if not any(not e.is_dir() and e.file_size for e in entries) or archive.testzip() is not None:
+                raise ValueError()
+            if preview:
+                docs=sorted((e for e in entries if not e.is_dir() and not e.filename.startswith('__MACOSX/')
+                             and not e.filename.split('/')[-1].startswith(('~$','._'))
+                             and e.filename.lower().endswith(('.docx','.pdf','.ppt','.pptx'))),key=lambda e:e.filename)
+                if not 1<=len(docs)<=20 or sum(e.file_size for e in docs)>16*1024**2:
+                    raise HTTPException(422,'知识库 ZIP 需要 1 至 20 份支持的文档，文档解压后合计不超过 16 MB')
+                sections=[]
+                for doc in docs:
+                    try:
+                        text=extract(doc.filename,archive.read(doc))
+                    except HTTPException as exc:
+                        raise HTTPException(422,f'{doc.filename}：{exc.detail}') from None
+                    sections.append(f'【{doc.filename}】\n{text}')
+                    if sum(map(len,sections))+2*(len(sections)-1)>60000:
+                        raise HTTPException(422,'合并后超过 6 万字，请分包导入')
+                return '\n\n'.join(sections)
+    except (zipfile.BadZipFile,ValueError,RuntimeError,zlib.error,EOFError,OSError):
+        raise HTTPException(422,'ZIP 为空、损坏或无法读取，请重新压缩') from None
+
+
 def extract(filename,raw):
+    if filename.lower().endswith('.zip'):
+        return validate_book_zip(raw,preview=True)
     if not filename.lower().endswith('.pdf'):
         return papers.extract(filename,raw)
     try:

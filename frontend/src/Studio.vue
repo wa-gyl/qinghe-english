@@ -112,7 +112,8 @@ defineExpose({prepare})
     <div>
      <h3>{{current?'调整授权 · '+title:'添加教学资料'}}</h3>
      <template v-if="!current">
-      <input type="file" aria-label="知识库文件" accept=".docx,.ppt,.pptx,.pdf" @change="upload">
+      <input type="file" aria-label="知识库文件" accept=".docx,.ppt,.pptx,.pdf,.zip" @change="upload">
+      <small>ZIP 按文件名合并 DOCX、PPT、PPTX 和文字版 PDF，忽略其他格式。最多 20 份文档，压缩包及解压后的文档均不超过 16 MB。核对后保存为一份资料。</small>
       <input placeholder="资料标题" maxlength="120" v-model.trim="title">
       <textarea placeholder="粘贴教材正文或核对提取结果，最多 6 万字" rows="6" maxlength="60000" v-model="text"/>
       <select v-if="!admin" v-model="lesson" aria-label="关联教材课次" @change="share.student_safe=false">

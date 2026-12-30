@@ -1,6 +1,7 @@
 import tasklog
 import ai
 import hashlib
+from starlette.concurrency import run_in_threadpool
 import secrets
 import os
 from uuid import UUID
@@ -542,10 +543,12 @@ async def upload(book:UUID,filename:Name,request:Request,m=ME,db=DB):
         if len(data)+len(part)>16777216:
             raise HTTPException(413,'教材不能超过 16 MB')
         data.extend(part)
-    formats={'pdf':b'%PDF-','docx':b'PK','pptx':b'PK','ppt':bytes.fromhex('d0cf11e0'),'jpg':b'\xff\xd8','png':b'\x89PNG'}
+    formats={'zip':b'PK','pdf':b'%PDF-','docx':b'PK','pptx':b'PK','ppt':bytes.fromhex('d0cf11e0'),'jpg':b'\xff\xd8','png':b'\x89PNG'}
     ext=filename.lower().split('.')[-1]
     if ext not in formats or not data.startswith(formats[ext]) or '/' in filename or chr(92) in filename:
         raise HTTPException(422,'文件类型或文件头不匹配')
+    if ext=='zip':
+        await run_in_threadpool(knowledge.validate_book_zip,data)
     query(db,'''INSERT INTO materials VALUES(:b,:n,:d) ON CONFLICT(book) DO UPDATE SET
           filename=excluded.filename,content=excluded.content''',b=book,n=filename,d=bytes(data))
     return {'ok':True}

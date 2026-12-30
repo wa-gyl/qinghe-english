@@ -87,7 +87,16 @@ def summarize(rows, mapping):
                 skills=[metric(k,k,v) for k,v in skills.items()])
 
 
-def advice(report,config=None):
+CLASS_TASKS = ['用图片示范一个词，再让学生按意义给五个词分组','并排展示两个只改了主语的例句，让学生圈出动词的变化',
+               '播放同一短句两遍，第一遍听人物，第二遍记动作','示范一句日常问候，让学生换角色接话并录音自查',
+               '示范如何从段落找证据，再让学生用一句话概括','展示一段短文，让学生标出主题句并补充一个细节']
+HOME_TASKS = ['请孩子挑三个学过的词，指着身边的东西说一说','请孩子用 I 和 She 分别讲一个日常动作，找找两句话哪里不同',
+              '一起听一小段课本录音，让孩子说说谁在做什么','和孩子轮流扮演顾客和店员，各说一句英语',
+              '请孩子读一小段课文，讲讲主要内容，再指出依据','请孩子写两句今天发生的事，读给你听，再自己检查动词']
+
+
+def advice(report,config=None,audience='student'):
+
     # Only accept a choice of prewritten practice plans, never return raw model text.
     evidence=[dict(skill=s['skill'],rate=s['rate'],samples=s['n']) for s in report['skills']
               if s['n']>=5 and s['rate']<85]
@@ -95,23 +104,35 @@ def advice(report,config=None):
         tasklog.fallback('无符合条件的训练项')
         return dict(source='统计建议',text=report['tip'])
     focus=min(evidence,key=lambda item:(item['rate'],-item['samples']))
-    k=focus['skill']
-    fallback=f"{k}得分率 {focus['rate']}%，共 {focus['samples']} 次。接下来 3 天，{PRACTICE[SKILLS.index(k)]}。第 3 天重做一道相关错题，检查是否掌握。"
+    teacher=audience in ('class','teacher')
+    label={'class':'班级讲评','teacher':'个人辅导','parent':'家庭陪练','student':'自主练习'}[audience]
+    def plan(item,days,source):
+        skill=item['skill']
+        idx=SKILLS.index(skill)
+        basis=f"{skill}得分率 {item['rate']}%，共 {item['samples']} 次。"
+        if audience=='student':
+            return dict(source=source,text=f"{basis}建议连续 {days} 天练习：{PRACTICE[idx]}。第 {days} 天重做一道相关错题，检查是否掌握。")
+        if teacher:
+            check='用一道新题做随堂检查，按错误类型安排下一次讲评。' if audience=='class' else '请学生独立完成一道同类新题，讲出依据，记录仍需提示的步骤。'
+            steps=[('课堂示范',CLASS_TASKS[idx]+'。'),('课后巩固',PRACTICE[idx]+'。'),(f'第 {days} 天复测',check)]
+        else:
+            steps=[('今晚 5 分钟',HOME_TASKS[idx]+'。'),('孩子卡住时','先问“你已经会哪一步了？”让孩子翻课本找线索，留一点思考时间。'),
+                   (f'第 {days} 天回顾','换一个类似场景，请孩子独立试一次。把仍需帮助的地方记下来，告诉老师。')]
+        return dict(source=source,text=basis,steps=steps,skill=skill,days=days)
     if not ai.configured(config):
         tasklog.fallback('模型未启用')
-        return dict(source='统计建议',text=report['tip']+' '+fallback)
+        return plan(focus,3,'统计建议')
     try:
-        choice=ai.chat('根据样本量和得分率选择一项优先训练的英语能力。仅返回 JSON，skill 为输入中一项能力，days 为 3 至 7 的整数。',
+        choice=ai.chat(f'场景为{label}。根据样本量和得分率选择一项优先训练的英语能力。仅返回 JSON，skill 为输入中一项能力，days 为 3 至 7 的整数。',
                        json.dumps(evidence,ensure_ascii=False),config=config)
         chosen=next(x for x in evidence if x['skill']==choice['skill'])
         days=choice['days']
         if type(days)!=int or not 3<=days<=7:
             raise ValueError()
-        k=chosen['skill']
-        return dict(source='AI 选定练习计划',text=f"{k}得分率 {chosen['rate']}%，样本 {chosen['samples']} 次。建议连续 {days} 天练习：{PRACTICE[SKILLS.index(k)]}。")
+        return plan(chosen,days,'AI 选定练习计划')
     except (KeyError,TypeError,ValueError,StopIteration):
         tasklog.fallback('未获得有效练习计划')
-        return dict(source='模型不可用 · 统计建议',text=fallback)
+        return plan(focus,3,'模型不可用 · 统计建议')
 
 
 def workbook(rows):
@@ -412,6 +433,6 @@ def routes(ME,DB,manage,require,audit):
     def plan(room:UUID,student:UUID|None=None,days:int=28,m=ME,db=DB):
         data=report(room,student,days,'view',m,db)
         with tasklog.track(m,'insight',room):
-            return advice(data,ai.settings(db,m.org,'insight'))
+            return advice(data,ai.settings(db,m.org,'insight'),'class' if not student else m.role)
 
     return router

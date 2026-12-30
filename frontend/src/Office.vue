@@ -103,6 +103,7 @@ async function addBook(){
   const [unit,...titles]=line.split(/[,，]/)
   return {unit,title:titles.join('，')}
  })
+ file.value=undefined
  book.value=(await props.api('books',{title:title.value,edition:edition.value,lessons})).id
  title.value=edition.value=lines.value=''
 }
@@ -216,12 +217,13 @@ defineExpose({overview,applications:computed(()=>[...pending.value,...requests.v
 <textarea placeholder="每行一个课次，例如&#10;Unit 1,Hello&#10;Unit 1,My family" v-model="lines"></textarea>
 <button :disabled="!title||!edition||!lines.trim()" @click="perform(addBook,'教材已创建')">保存教材与课次</button></section>
 <section v-if="teacher"><h3>我的教材</h3>
-<select v-model="book"><option value="">选择教材</option><option v-for="x in books" :value="x.id">{{x.title}} · {{x.edition}}</option></select>
+<select v-model="book" @change="file=undefined"><option value="">选择教材</option><option v-for="x in books" :value="x.id">{{x.title}} · {{x.edition}}</option></select>
 <template v-if="book">
 <p>教师私有原件 · 最大 16 MB · 再次上传会替换原件</p>
-<input type="file" accept=".pdf,.docx,.ppt,.pptx,.jpg,.png" @change="file=($event.target as HTMLInputElement).files?.[0]">
+<small>支持 PDF、Word（DOCX）、PPT、PPTX、JPG、PNG 和 ZIP。ZIP 整包保存，不自动导入知识库。请勿加密，最多 500 项，解压后不超过 128 MB。</small>
+<input :key="book" type="file" accept=".pdf,.docx,.ppt,.pptx,.jpg,.png,.zip" @change="file=($event.target as HTMLInputElement).files?.[0]">
 <button :disabled="!file" @click="perform(()=>api('books/'+book+'/file?filename='+encodeURIComponent(file!.name),file,'PUT'),'原件已保存')">上传原件</button>
-<a v-if="books.find(b=>b.id===book)?.filename" :href="'/api/v1/books/'+book+'/file'">下载原件</a>
+<a v-if="books.find(b=>b.id===book)?.filename" :href="'/api/v1/books/'+book+'/file'">下载原件 · {{books.find(b=>b.id===book)?.filename}}</a>
 <button v-if="rights.includes('publish')" @click="perform(()=>api(base+'/books/'+book,{},'PUT'),'已关联当前班级')">当前班选用</button>
 </template></section>
 <section v-if="room" v-show="!admin||page==='progress'" id="progress" ><h3>班级教学进度</h3>

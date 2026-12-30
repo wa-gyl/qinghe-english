@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import PracticeSet from './PracticeSet.vue'
 import {ref,computed,watch} from 'vue'
-import {ChartNoAxesCombined,Download} from 'lucide-vue-next'
+import {ChartNoAxesCombined,Download,Sparkles} from 'lucide-vue-next'
 type Metric={name:string,skill:string,rate:number|null,n:number,status:string}
 type Point=Metric & {id:string,missed:number,affected:number,guidance:string,practice?:{rounds:number,attempted:number,passed:number,learners:number}}
 type Entry={title:string,category:string,opens:string,assigned:number,submitted:number,graded:number,average:number|null,correct?:(number|null)[]}
@@ -12,7 +12,10 @@ const base='classes/'+props.room+'/insights'
 const teacher=props.role==='teacher'
 const students=computed(()=>props.members.filter(x=>x.role==='student'))
 const target=ref(''),days=ref(28),data=ref<Report>(),msg=ref(''),busy=ref(false)
-const suggestion=ref(''),catalog=ref<Catalog>(),name=ref(''),skill=ref('语法'),paper=ref(''),position=ref(0),selected=ref<string[]>([])
+type Plan={source:string,text:string,steps?:[string,string][],days?:number,skill?:string}
+const suggestion=ref<Plan>(),planning=ref(false)
+const planName=computed(()=>teacher?(target.value?'个人辅导':'班级讲评'):'家庭陪练')
+const catalog=ref<Catalog>(),name=ref(''),skill=ref('语法'),paper=ref(''),position=ref(0),selected=ref<string[]>([])
 const skills=['词汇','语法','听力','口语','阅读','写作']
 const search=computed(()=>'?days='+days.value+(target.value?'&student='+target.value:''))
 const active=computed(()=>catalog.value?.papers.find(x=>x.id===paper.value))
@@ -31,7 +34,7 @@ async function run(fn:()=>Promise<void>){
  try{await fn()}catch(e){msg.value=(e as Error).message}finally{busy.value=false}
 }
 async function load(){
- data.value=undefined;suggestion.value=''
+ data.value=undefined;suggestion.value=undefined
  if(teacher?!props.rights.includes('grade'):!target.value)return
  data.value=await props.api(base+search.value)
 }
@@ -63,8 +66,12 @@ async function saveTags(){
  await refreshTags();await load();msg.value='已更新本题标签和学情统计'
 }
 async function plan(){
- const r=await props.api(base+'/plan'+search.value,{})
- suggestion.value=r.source+' · '+r.text
+ const scope=search.value
+ planning.value=true
+ try{
+  const result=await props.api(base+'/plan'+scope,{})
+  if(scope===search.value)suggestion.value=result
+ }finally{planning.value=false}
 }
 async function mark(id:string,done:boolean){
  await props.api(base+'/study/'+id+'?done='+done,{},'PUT')
@@ -98,6 +105,22 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
  <p v-else>{{data.errors?'先看失分题，暂不判定为薄弱点。':'本周期暂无已统计的失分题。'}}</p>
  <small v-if="data.untagged">{{data.untagged}} 次失分尚未标注。{{teacher?'请在下方标注知识点后再分析。':'等待老师标注知识点后再分析。'}}</small>
 </div>
+<section v-if="teacher||role==='parent'" class="coachPlan" :class="{family:!teacher}" :aria-busy="planning">
+ <div class="flex"><b><Sparkles :size="19"/> 小禾 AI · {{planName}}</b>
+ <button @click="run(plan)">{{planning?'正在分析…':suggestion?'更新计划':'生成'+planName+'计划'}}</button></div>
+ <div aria-live="polite">
+ <template v-if="suggestion">
+  <small>{{suggestion.source}} · {{data.period}}</small>
+  <p>{{suggestion.text}}</p>
+  <div class="planSteps" v-if="suggestion.steps">
+   <article v-for="([label,action],i) in suggestion.steps" :key="label">
+    <strong>{{i+1}}　{{label}}</strong><p>{{action}}</p>
+   </article>
+  </div>
+ </template>
+ <p v-else>{{teacher?'结合当前报告，安排示范、巩固和复测。':'今晚用 5 分钟，陪孩子练一项英语能力。'}}</p>
+ </div>
+</section>
 <h4>知识点掌握度</h4>
 <p>按正式成绩得分率统计。少于 5 次暂不判断，低于 70% 重点复习，达到 85% 视为掌握良好。</p>
 <p v-if="!data.topics.length">还没有带知识点标签的有效成绩。</p>
@@ -125,8 +148,8 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 <div><h4>六项能力 · 得分率</h4>
 <div class="metric" v-for="s in data.skills"><span>{{s.name}}</span><progress max="100" :value="s.rate??0"/><span>{{percent(s.rate)}}</span><small>{{s.n}} 次</small></div></div>
 </div>
-<div class="advice"><b>复习建议</b><p>{{data.tip}}</p>
-<button @click="run(plan)">获取练习计划</button><p v-if="suggestion">{{suggestion}}</p></div>
+<div v-if="role==='student'" class="advice"><b>复习建议</b><p>{{data.tip}}</p>
+<button @click="run(plan)">获取练习计划</button><p v-if="suggestion">{{suggestion.source}} · {{suggestion.text}}</p></div>
 <details open><summary>累计授课 {{data.lessons.length}} 课 <span v-if="target"> · 自报已学 {{data.lessons.filter(x=>x.completed).length}} 课</span></summary>
 <div v-for="l in data.lessons" class="topic"><span>{{l.book}} · {{l.unit}} · {{l.title}}</span>
 <button v-if="role==='student'" @click="run(()=>mark(l.lesson,!l.completed))">{{l.completed?'已学完 · 撤销':'标记已学'}}</button>
@@ -159,6 +182,16 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 <p role="status" v-if="busy||msg">{{busy?'加载中…':msg}}</p>
 </section></template>
 <style scoped>
+.coachPlan{--ink:#086757;--wash:#edf9f5;background:var(--wash);padding:18px;border-radius:18px;margin:16px 0}
+.coachPlan.family{--ink:#484e96;--wash:#f2f3ff}
+.coachPlan .flex{justify-content:space-between;margin-bottom:8px}
+.coachPlan b{display:flex;align-items:center;gap:7px;color:var(--ink)}
+.coachPlan button{background:var(--ink);color:white;min-height:44px;border-radius:12px;padding:8px 14px}
+.coachPlan p{margin:6px 0;line-height:1.65}
+.planSteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:10px;margin-top:12px}
+.planSteps article{background:white;border-radius:12px;padding:14px}
+.planSteps strong{color:var(--ink)}
+
 .focus{background:linear-gradient(105deg,var(--tint),var(--wash));padding:18px;border-radius:18px;margin:18px 0}
 .focus b,.point strong{color:var(--brand)}
 .focus p,.point p{margin:8px 0;line-height:1.55}
