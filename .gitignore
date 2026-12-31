@@ -10,3 +10,4 @@ __pycache__/
 *.dump
 /.ai-key
 /.dialog-key
+/eval-results/
