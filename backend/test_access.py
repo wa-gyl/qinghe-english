@@ -1519,6 +1519,8 @@ def test_library_zip(db):
     assert s.post(path,content=data).status_code==403
     r=t.post(path,content=data)
     assert r.json()['text']=='【unit/A.docx】\nHello class\n\n【unit/B.docx】\nHello class'
+    sections=t.post(path,content=bundle([('Weather.md',b'# Unit 1\nRain\n# Unit 2\nSun')])).json()['sections']
+    assert len(sections)==2 and 'Weather.md' in sections[1]['heading'] and 'Sun' in sections[1]['text']
     for entries in [[('a.png',b'image')],[('a.docx',b'bad')],[('../a.docx',doc)],[(str(i)+'.docx',doc) for i in range(21)]]:
         assert t.post(path,content=bundle(entries)).status_code==422
 
@@ -1757,3 +1759,64 @@ def test_spaced_review():
     reset=schedule(start,rounds+[(day(60),1),(day(60),3)],day(61))
     assert reset['ready'] and reset['passed']==0 and reset['due']==day(61)
     assert schedule(start,[(day(6),3)],day(7))['due']==day(9)
+
+
+def test_chapter_access(db,monkeypatch):
+    import knowledge,ai
+    t,s,s2,p=[client(x) for x in ('teacher','student','student2','parent')]
+    def member(c):
+        return query(db,'SELECT * FROM members WHERE id=:i',i=c.get('me').json()['id']).one()
+    teacher,one,two=map(member,[t,s,s2])
+    a,b=[c.get('me').json()['rooms'][0]['id'] for c in (s,s2)]
+    book=t.post('books',json=dict(title='Trail',edition='1',
+        lessons=[dict(title='Page '+str(i),unit='Unit '+str(i)) for i in range(1,4)])).json()['id']
+    assert t.put('classes/'+a+'/books/'+book).is_success
+    lessons=t.get('library').json()['lessons']
+    item=dict(room=a,title='Weather',lesson=lessons[1]['id'],student_safe=True,
+              text='Unit 2\nReading\nThe sun shines.',keywords='气候变化')
+    assert t.post('library',json=dict(item,room=b)).status_code==403
+    assert t.post('library',json=dict(item,shared=True)).status_code==403
+    assert t.post('library',json=dict(item,title='Answer key')).status_code==422
+    assert t.post('library',json=dict(item,text='Unit 1\nA\nUnit 2\nB')).status_code==422
+    query(db,"INSERT INTO access VALUES(:o,:r,:m,'teacher','{}')",o=teacher.org,r=b,m=teacher.id)
+    assert t.put('classes/'+b+'/books/'+book).is_success
+    key=t.post('library',json=item).json()['id']
+    assert s.get('library/'+key+'/review').status_code==403
+    assert t.get('library/'+key+'/review').json()[-1]['body'].endswith('The sun shines.')
+    assert not t.get('library?room='+b).json()['resources']
+    assert not t.post('library/search?room='+b,json=dict(original='shines')).json()
+    assert not knowledge.search(db,one,'shines',a)
+    assert not knowledge.search(db,teacher,'shines',b)
+    for room in (a,b):
+        assert t.put('classes/'+room+'/progress/'+lessons[0]['id']+'?taught=2020-01-01').is_success
+    hits=knowledge.search(db,one,'气候变化',a)
+    assert hits and 'Trail' in hits[0]['source']
+    assert 'Reading' in knowledge.search(db,one,'shines',a)[0]['source']
+    assert not knowledge.search(db,two,'shines',b)
+    assert not knowledge.search(db,two,'shines',a)
+    assert not knowledge.search(db,member(p),'shines',a)
+    assert t.put('library/'+key,json=dict(room=a,student_safe=True,preview=0)).is_success
+    assert not knowledge.search(db,one,'shines',a)
+    assert t.put('library/'+key,json=dict(room=a,student_safe=True)).is_success
+    query(db,'DELETE FROM access WHERE member=:m AND room=:r',m=teacher.id,r=a)
+    assert not knowledge.search(db,one,'shines',a)
+    assert not knowledge.search(db,teacher,'shines',a)
+
+
+def test_library_sections(db,monkeypatch):
+    import ai
+    t=client('teacher')
+    path='library/extract?filename=notes.md'
+    text='# Unit 1\nThe fox runs.\n# Unit 2\nThe bear sleeps.'
+    result=t.post(path,content=text.encode()).json()
+    assert len(result['sections'])==2
+    assert t.post(path,content=b'\xff').status_code==422
+    assert t.post('library',json=dict(title='Forest',text=text)).is_success
+    hits=t.post('library/search',json=dict(original='bear')).json()
+    assert len(hits)==1 and 'Unit 2' in hits[0]['source'] and 'fox' not in hits[0]['text']
+    assert client('student').post('library/analyze',json=dict(original=text)).status_code==403
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','vision','local',True,True))
+    monkeypatch.setattr(ai,'chat',lambda *a,**kw:dict(keywords='A1、动物',text='Cat'))
+    assert t.post('library/analyze',json=dict(original=text)).json()['keywords']=='A1、动物'
+    assert t.post('library/extract?filename=a.jpg',content=b'\xff\xd8\xfftest').json()['text']=='Cat'
+    assert t.post('library/audio',json=dict(pcm='aaaa')).status_code==503
