@@ -4,12 +4,14 @@ import {Workflow,Clock3,ChevronRight} from 'lucide-vue-next'
 const props=defineProps<{api:(path:string)=>Promise<any>,epoch:number}>()
 const states:Record<string,string>={running:'运行中',success:'已完成',failed:'失败',fallback:'本地回退',blocked:'已拦截',stale:'长时间无更新'}
 const roles:Record<string,string>={admin:'管理员',teacher:'教师',student:'学生',parent:'家长'}
-type Step={diagnosis?:string,name:string,note:string,status:string,offset:number,ms?:number}
+type Step={prompt_tokens?:number,completion_tokens?:number,diagnosis?:string,name:string,note:string,status:string,offset:number,ms?:number}
 type Task={id:string,kind:string,room?:string,actor?:string,role:string,status:string,started:string,elapsed:number,steps:Step[]}
 const kinds=ref<Record<string,string>>({}),items=ref<Task[]>([])
 const status=ref(''),kind=ref(''),page=ref(1),more=ref(false),chosen=ref('')
 const error=ref(''),busy=ref(false)
 const active=computed(()=>items.value.find(x=>x.id===chosen.value)??items.value[0])
+const usage=computed(()=>items.value.flatMap(t=>t.steps).filter(s=>s.prompt_tokens!==undefined))
+const total=computed(()=>usage.value.reduce((n,s)=>n+(s.prompt_tokens??0)+(s.completion_tokens??0),0))
 const duration=(n:number)=>n<1000?n+' ms':(n/1000).toFixed(1)+' 秒'
 const time=(s:string)=>new Date(s).toLocaleString('zh-CN',{hour12:false})
 let request=0
@@ -39,6 +41,7 @@ onUnmounted(()=>{clearInterval(timer);request++})
   <select aria-label="任务类型" v-model="kind"><option value="">全部任务</option><option v-for="(name,id) in kinds" :value="id">{{name}}</option></select>
   <select aria-label="执行状态" v-model="status"><option value="">全部状态</option><option v-for="(name,id) in states" :value="id">{{name}}</option></select>
  </div>
+ <p v-if="items.length">本页 {{items.length}} 项任务 · 失败 {{items.filter(t=>t.status==='failed').length}} 项 · {{usage.length?'已上报 '+total.toLocaleString()+' Tokens':'暂无用量上报'}}</p>
  <p v-if="error" role="alert">{{error}} · 请刷新重试</p>
  <p v-if="!items.length&&!error">{{busy?'正在读取…':page>1?'本页已无记录，请返回上一页':status||kind?'没有符合条件的任务':'暂无任务。可在模型与技能中测试连接，或由教师发起备课。'}}</p>
  <div v-if="active" class="panes">

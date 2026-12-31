@@ -160,7 +160,7 @@ def ai_tasks(status:str='',kind:str='',page:int=1,m=ME,db=DB):
     admin(m)
     require(1<=page<=1000000)
     kinds={k:v[0] for k,v in ai.agents.items() if k!='rerank'}
-    kinds.update(recognize='识别知识点',tailored='个性化出题',practice='专项练习',voice='语音对话',pronunciation='发音评测',search='教材检索',script='课件讲稿',test='模型测试')
+    kinds.update(self_quiz='学生自主出题',recognize='识别知识点',tailored='个性化出题',practice='专项练习',voice='语音对话',pronunciation='发音评测',search='教材检索',script='课件讲稿',test='模型测试')
     return dict(kinds=kinds,**tasklog.history(db,m.org,status,kind,page))
 
 class ModelConfig(BaseModel):

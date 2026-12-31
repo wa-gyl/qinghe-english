@@ -1197,6 +1197,40 @@ def test_personal_practice(db,monkeypatch):
         assert topic['rate']==44 and topic['status']=='重点复习' and topic['missed']==4
         assert topic['practice']['passed']==2 and topic['practice']['attempted']==3
     assert t.get(path).json()['topics'][0]['affected']==1
+    auto=start+'?generate=true'
+    for visitor in (p,t,other):
+        assert visitor.post(auto).status_code==403
+    assert s.post(auto).status_code==502
+    def generate(prompt,content,**kw):
+        assert 'hidden' not in content and 'Original' not in content
+        return dict(items=[dict(stem=f'{name} ___ home yesterday.',options=['go','went','goes'],key=1)
+                           for name in ('Ben','Anna','Kate')])
+    def duplicate(*a,**kw):
+        result=generate(*a,**kw)
+        result['items'][0]['stem']='original  0'
+        return result
+    monkeypatch.setattr(ai,'chat',duplicate)
+    assert s.post(auto).status_code==502
+    monkeypatch.setattr(ai,'chat',generate)
+    fresh=s.post(auto).json()
+    assert fresh['approach']=='进阶' and all('key' not in x for x in fresh['items'])
+    assert s.post(auto).status_code==502
+    url=path+'/practice/'+fresh['id']+'/submit'
+    assert other.post(url,json=dict(answers=[1]*3)).status_code==403
+    assert s.post(url,json=dict(answers=[1]*3)).json()['scores']==[True]*3
+    assert p.get(person).json()['week']==dict(rounds=2,perfect=1,previous=0)
+    assert t.get(path).json()['discussion']==[]
+    assert 'week' not in s.get(person).json()
+    query(db,"UPDATE practice_runs SET scores=ARRAY[true,true,true] WHERE id=:i",i=drill['id'])
+    def harder(*a,**kw):
+        result=generate(*a,**kw)
+        for item in result['items']:
+            item['stem']='Last year, '+item['stem'].replace(' yesterday','')
+        return result
+    monkeypatch.setattr(ai,'chat',harder)
+    assert s.post(auto).json()['approach']=='挑战'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','local',True,False))
+    assert s.post(auto).status_code==503
     query(db,'DELETE FROM guardians')
     assert p.get(person).status_code==403
 

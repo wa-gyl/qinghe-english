@@ -9,7 +9,7 @@ type Item={id:string,filename:string,published:boolean,revision:number,position:
 type Deck=Item & {title:string,pages:{text:string,script:string,approved:boolean}[],source:{text:string,restricted:boolean}[],voice:string,accent:string,speed:number,offset_char:number}
 const chat=ref(true)
 defineEmits<{home:[]}>()
-const props=defineProps<{studentName:string,initial?:string,room:string,teacher:boolean,api:(url:string,body?:object,method?:string,signal?:AbortSignal)=>Promise<any>,epoch:number}>()
+const props=defineProps<{recommendation?:string,studentName:string,initial?:string,room:string,teacher:boolean,api:(url:string,body?:object,method?:string,signal?:AbortSignal)=>Promise<any>,epoch:number}>()
 const coach=ref<InstanceType<typeof CoachPanel>>()
 const skills=ref<{id:string,name:string}[]>([])
 const live=ref(false)
@@ -164,7 +164,7 @@ async function ask(text:string,skill:string,conversation:string,redo=false,signa
 </script>
 <template>
 <Teleport to="body" v-if="!teacher&&!deck">
-<CoachPanel v-show="chat" full :active="chat" :student-name="studentName" :base="base+'/coach/history'" :api="api"
+<CoachPanel :recommendation="recommendation" v-show="chat" full :active="chat" :student-name="studentName" :base="base+'/coach/history'" :api="api"
  :memory-url="base+'/coach/memory'" :skills="skills" :send="ask" @library="chat=false" @home="$emit('home')"/>
 </Teleport>
 <section v-show="teacher||deck||!chat" class="lesson">

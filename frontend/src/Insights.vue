@@ -5,13 +5,13 @@ import {ChartNoAxesCombined,Download,Sparkles} from 'lucide-vue-next'
 type Metric={name:string,skill:string,rate:number|null,n:number,status:string}
 type Point=Metric & {id:string,missed:number,affected:number,guidance:string,practice?:{rounds:number,attempted:number,passed:number,learners:number}}
 type Entry={title:string,category:string,opens:string,assigned:number,submitted:number,graded:number,average:number|null,correct?:(number|null)[]}
-type Report={review:ReviewTopic[],group:boolean,name:string,room:string,period:string,scope:string,completion:number|null,accuracy:number|null,average:number|null,submitted:number,assigned:number,graded:number,skills:Metric[],errors:number,untagged:number,topics:Point[],trend:Entry[],tip:string,lessons:{lesson:string,unit:string,book:string,title:string,completed:string|null}[]}
+type Report={discussion?:{name:string,count:number,action:string}[],week?:{rounds:number,perfect:number,previous:number},review:ReviewTopic[],group:boolean,name:string,room:string,period:string,scope:string,completion:number|null,accuracy:number|null,average:number|null,submitted:number,assigned:number,graded:number,skills:Metric[],errors:number,untagged:number,topics:Point[],trend:Entry[],tip:string,lessons:{lesson:string,unit:string,book:string,title:string,completed:string|null}[]}
 type Catalog={topics:{name:string,skill:string,id:string,mine:boolean,archived:boolean}[],papers:{id:string,title:string,published:string|null,questions:{stem:string}[]}[],tags:{paper:string,position:number,topic:string}[]}
 const props=defineProps<{room:string,role:string,uid:string,members:{member?:string,name:string,role:string}[],rights:string[],epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
 const base='classes/'+props.room+'/insights'
 const teacher=props.role==='teacher'
 const students=computed(()=>props.members.filter(x=>x.role==='student'))
-const target=ref(''),days=ref(28),data=ref<Report>(),msg=ref(''),busy=ref(false)
+const target=ref(''),days=ref(props.role==='parent'?7:28),data=ref<Report>(),msg=ref(''),busy=ref(false)
 type Plan={source:string,text:string,steps?:[string,string][],days?:number,skill?:string}
 const suggestion=ref<Plan>(),planning=ref(false)
 const planName=computed(()=>teacher?(target.value?'个人辅导':'班级讲评'):'家庭陪练')
@@ -98,6 +98,16 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 <div>平均分<b>{{data.average??'—'}}</b><small>百分制 · {{data.graded}} 份</small></div>
 <div>满分题占比<b>{{percent(data.accuracy)}}</b><small>按有效作答统计</small></div>
 </div>
+<section class="coachPlan family" v-if="data.week">
+ <b><Sparkles :size="18"/> 家庭学习周报 · 近 7 天</b>
+ <p>专项练习 {{data.week.rounds}} 组，全部答对 {{data.week.perfect}} 组。前 7 天完成 {{data.week.previous}} 组。</p>
+ <p v-if="data.review.some(t=>t.ready)">今晚可以陪孩子复习「{{data.review.find(t=>t.ready)?.name}}」，请孩子解释一个例句，再换个情境试一试。</p>
+ <p v-else>今天没有到期复习。请孩子分享这周记住的一句话。</p>
+</section>
+<section class="coachPlan" v-if="data.discussion?.length">
+ <b><Sparkles :size="18"/> 优先讲评 · 按失分人数排序</b>
+ <p v-for="d in data.discussion" :key="d.name">{{d.name}} · {{d.count}} 人失分。{{d.action}}。</p>
+</section>
 <ReviewPlan v-if="data.review.length" :key="target" :base="base" :api="api" :role="role" :group="data.group" :items="data.review" @finished="run(refreshPractice)"/>
 <div class="focus">
  <b>{{teacher?(target?'个人讲评建议':'班级讲评重点'):role==='parent'?'陪孩子复习':'小禾复习建议'}}</b>

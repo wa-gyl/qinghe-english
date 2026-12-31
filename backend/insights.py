@@ -415,15 +415,27 @@ def routes(ME,DB,manage,require,audit):
             key=ids[t['skill'],t['name']]
             t.update(id=key,missed=lost[key],affected=len(affected[key]),practice=progress.get(key),
                      guidance=PRACTICE[SKILLS.index(t['skill'])])
+        if m.role=='parent':
+            data['week']=dict(query(db,"""SELECT count(*) FILTER(WHERE finished>=now()-interval '7 days') AS rounds,
+                count(*) FILTER(WHERE finished>=now()-interval '7 days' AND scores=ARRAY[true,true,true]) AS perfect,
+                count(*) FILTER(WHERE finished<now()-interval '7 days') AS previous
+                FROM practice_runs WHERE room=:r AND student=:s AND finished>=now()-interval '14 days'""",
+                r=room,s=student).one())
+        if teacher and not student:
+            common=sorted((t for t in data['topics'] if t['affected']>=2),key=lambda t:-t['affected'])
+            data['discussion']=[dict(name=t['name'],count=t['affected'],action=CLASS_TASKS[SKILLS.index(t['skill'])])
+                                for t in common[:3]]
         data.update(errors=errors,untagged=untagged,review=revision.plan(db,room,student))
         return data
 
     @router.post('/practice/{topic}')
-    def start_practice(room:UUID,topic:UUID,days:int=28,m=ME,db=DB):
+    def start_practice(room:UUID,topic:UUID,days:int=28,generate:bool=False,m=ME,db=DB):
         practice.authorize(db,m,room,require)
         data=report(room,m.id,days,'view',m,db)
         item=next((x for x in data['topics'] if x['id']==topic and x['missed']),None)
         require(item)
+        if generate:
+            return practice.generate(db,m,room,item,require)
         return practice.start(db,m,room,item,require)
 
     @router.post('/practice/{key}/submit')

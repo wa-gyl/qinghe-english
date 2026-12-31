@@ -9,7 +9,7 @@ const p=defineProps<{
  items?:Paper[],rows?:{id:string,submitted:string,version:number}[],epoch:number,api:(url:string)=>Promise<any>,
  messages?:number,leaves?:number,reviews?:number,applications?:Record<string,string>[],
  overview?:{id:string,name:string,teachers:string,lessons:number,taught:number,unit:string}[],
- report?:{name:string,period:string,completion:number|null,assigned:number,submitted:number,tip:string,trend:{title:string,average:number|null}[]}
+ report?:{review:{name:string,ready:boolean|number,due:string|null}[],name:string,period:string,completion:number|null,assigned:number,submitted:number,tip:string,trend:{title:string,average:number|null}[]}
 }>()
 const emit=defineEmits(['visit','action'])
 const admin=p.me.role==='admin',student=p.me.role==='student',teacher=p.me.role==='teacher'
@@ -35,6 +35,7 @@ const stats=computed(()=>[
  [Layers,'教学班级',p.me.rooms.length,'settings'],[UserRound,'教师',count('teacher'),'accounts'],
  [GraduationCap,'学生',count('student'),'accounts'],[ClipboardCheck,'待审批',p.reviews,'reviews']])
 const items=computed(()=>p.items??[])
+const review=computed(()=>p.report?.review.find(t=>t.ready))
 const drafts=computed(()=>items.value.filter(x=>!x.published).slice(0,3))
 const pending=computed(()=>p.rows?.filter(x=>x.submitted&&!x.version)??[])
 const activity=computed(()=>items.value.filter(x=>x.published).slice(0,5).map(x=>{
@@ -112,9 +113,11 @@ function due(s:string){return new Date(s).toLocaleString('zh-CN',{month:'numeric
    </div>
   </template>
   <div v-else class="panel study">
-   <h2>作业进度<span>{{done}} / {{tasks.length}}</span></h2>
+   <h2>今日学习计划<span>{{done}} / {{tasks.length}}</span></h2>
    <progress v-if="tasks.length" :max="tasks.length" :value="done" aria-label="作业完成进度"/>
    <p v-else>暂无待完成的作业，可以去课堂听一听。</p>
+   <button v-if="review" class="line" @click="emit('visit','insight')"><CalendarDays/><strong>复习 · {{review.name}}<small>完成 3 题，看看哪里还需要巩固</small></strong><ChevronRight/></button>
+   <button v-else class="line" @click="emit('visit','lesson')"><BookOpen/>跟小禾练一句英语<ChevronRight/></button>
    <h3 v-if="tasks.length">{{done===tasks.length?'已完成':'优先完成'}}</h3>
    <button class="line" v-for="t in tasks.slice(0,done===tasks.length?5:Math.min(5,tasks.length-done))" :key="t.id" @click="emit('action','papers',t.id)">
     <CheckCircle2 v-if="t.submitted"/><NotebookPen v-else/><strong>{{t.title}}<small>{{t.category}} · {{due(t.due)}} 截止</small></strong>

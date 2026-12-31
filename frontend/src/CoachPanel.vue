@@ -8,7 +8,7 @@ type Reply={stage?:string,practice_hint?:boolean,conversation?:string,source:str
  examples?:{en:string,zh:string}[],quiz?:{stem:string,options:string[]}}
 type Turn={question:string,page?:number,reply:Reply,picked?:number}
 type Thread={id:string,title:string}
-const props=defineProps<{skills:{id:string,name:string}[],disabled?:boolean,page?:number,homework?:boolean,full?:boolean,active?:boolean,studentName?:string,
+const props=defineProps<{skills:{id:string,name:string}[],disabled?:boolean,page?:number,homework?:boolean,full?:boolean,active?:boolean,recommendation?:string,studentName?:string,
  memoryUrl?:string,base?:string,api?:(path:string,body?:object,method?:string)=>Promise<any>,
  send:(text:string,skill:string,conversation:string,redo?:boolean,signal?:AbortSignal)=>Promise<Reply>}>()
 const emit=defineEmits<{home:[],library:[]}>()
@@ -241,6 +241,11 @@ defineExpose({ask})
    <div class="column">
     <div v-if="!turns.length&&!pending" class="welcomeFox">
      <FoxBuddy v-if="full"/><strong>{{homework?'卡在哪一步了？':page?'这页有什么想问的？':'今天想学点什么？'}}</strong>
+     <div class="resumeCard" v-if="full&&recommendation">
+      <b>今日到期 · {{recommendation}}</b>
+      <p>试着用一个新例句，检查自己还记不记得。</p>
+      <button @click="ask('请用一道新题带我复习「'+recommendation+'」，让我先试，不要给答案。')">跟小禾复习</button>
+     </div>
      <div class="resumeCard" v-if="full&&memory">
       <b>{{memory.skill}} · {{memory.pending?'有一道待完成练习':memory.stage}}</b>
       <p>{{memory.note}}</p>
