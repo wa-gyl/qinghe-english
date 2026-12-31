@@ -84,11 +84,10 @@ def routes(ME, DB, manage, require, audit):
         require(p)
         return p
 
-    def attempt(db,room,paper,student,lock=False):
+    def attempt(db,room,paper,student,lock=False,history=False):
         a=query(db,'''SELECT a.answers,a.submitted,p.questions,p.due<=clock_timestamp() closed
-          FROM attempts a JOIN papers p ON p.id=a.paper JOIN access x ON x.room=p.room AND x.member=a.student
-          WHERE a.paper=:p AND a.student=:s AND p.room=:r AND p.opens<=clock_timestamp()'''
-          + (' FOR UPDATE OF a' if lock else ''),p=paper,s=student,r=room).first()
+          FROM attempts a JOIN papers p ON p.id=a.paper WHERE (:history OR a.departed_at IS NULL) AND a.paper=:p AND a.student=:s AND p.room=:r AND p.opens<=clock_timestamp()'''
+          + (' FOR UPDATE OF a' if lock else ''),p=paper,s=student,r=room,history=history).first()
         require(a)
         return a
 
@@ -96,20 +95,19 @@ def routes(ME, DB, manage, require, audit):
     def overview(room:UUID,m=ME,db=DB):
         if m.role=='teacher':
             manage(db,m,room,'grade')
-            return query(db,'''SELECT p.id,p.title,p.show_keys,a.student,u.name,a.submitted,
+            return query(db,'''SELECT p.id,p.title,p.show_keys,a.departed_at,a.student,u.name,a.submitted,
                 g.total,g.version,g.released,
                 (SELECT CASE WHEN run IS NULL THEN '待审核' ELSE '已发放' END FROM tailored_sets
                  WHERE paper=p.id AND student=a.student AND version=g.version) AS tailored FROM papers p JOIN attempts a ON a.paper=p.id
-                JOIN access x ON x.member=a.student AND x.room=p.room
                 JOIN members s ON s.id=a.student JOIN users u ON u.id=s.account
                 LEFT JOIN LATERAL (SELECT total,version,released FROM marks WHERE paper=p.id
                  AND student=a.student ORDER BY version DESC LIMIT 1) g ON true
-                WHERE p.room=:r ORDER BY p.published DESC,u.name''',r=room).all()
+                WHERE p.room=:r AND (a.departed_at IS NULL OR p.opens<=a.departed_at) ORDER BY p.published DESC,u.name''',r=room).all()
         require(m.role in ('parent','student'))
         return query(db,'''SELECT p.id,p.title,u.name,g.total,g.released,
              (SELECT sum((q->>'points')::int) FROM jsonb_array_elements(p.questions) q) maximum
              FROM papers p JOIN attempts a ON a.paper=p.id JOIN members s ON s.id=a.student
-             JOIN users u ON u.id=s.account JOIN access x ON x.room=p.room AND x.member=s.id
+             JOIN users u ON u.id=s.account
              JOIN LATERAL (SELECT total,released FROM marks WHERE paper=p.id AND student=s.id
               AND released IS NOT NULL ORDER BY version DESC LIMIT 1) g ON true
              WHERE p.room=:r AND s.active AND (s.id=:m OR EXISTS(
@@ -123,7 +121,6 @@ def routes(ME, DB, manage, require, audit):
           (SELECT coalesce(jsonb_agg(jsonb_build_object('position',qt.position,'id',t.id,'name',t.name,'skill',t.skill)
              ORDER BY t.name),'[]') FROM question_topics qt JOIN topics t ON qt.topic=t.id WHERE qt.paper=p.id) tags
           FROM papers p JOIN attempts a ON p.id=a.paper JOIN paper_keys k ON k.paper=p.id
-          JOIN access x ON x.room=p.room AND x.member=a.student
           LEFT JOIN LATERAL (SELECT scores FROM marks WHERE paper=p.id AND student=:m
              AND released IS NOT NULL ORDER BY version DESC LIMIT 1) g ON true
           WHERE p.room=:r AND a.student=:m AND p.show_keys AND a.submitted IS NOT NULL
@@ -174,7 +171,7 @@ def routes(ME, DB, manage, require, audit):
     def image(room:UUID,paper:UUID,photo:UUID,m=ME,db=DB):
         row=query(db,'SELECT image,student FROM photos WHERE id=:i AND paper=:p',i=photo,p=paper).first()
         require(row)
-        a=attempt(db,room,paper,row.student)
+        a=attempt(db,room,paper,row.student,history=m.role=='teacher')
         if m.id!=row.student:
             teacher(db,m,room,paper)
             require(a.submitted)
@@ -183,7 +180,7 @@ def routes(ME, DB, manage, require, audit):
     @router.get('/{paper}/reviews/{student}')
     def review(room:UUID,paper:UUID,student:UUID,m=ME,db=DB):
         p=teacher(db,m,room,paper)
-        a=attempt(db,room,paper,student)
+        a=attempt(db,room,paper,student,history=True)
         require(a.submitted)
         history=query(db,'''SELECT version,scores,total,note,created,released FROM marks
           WHERE paper=:p AND student=:s ORDER BY version DESC''',p=paper,s=student).all()

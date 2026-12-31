@@ -157,6 +157,7 @@ def routes(ME,DB,manage,require,audit):
     def run(room:UUID,body:Task,m=ME,db=DB):
         require(m.role=='teacher' or (m.role=='admin' and body.agent=='manage'))
         manage(db,m,room)
+        manage(db,m,room,'grade')
         with tasklog.track(m,body.agent,room):
             cfg=ai.settings(db,m.org,body.agent)
             cfg.skills+=teaching.selected(db,m.org,body.agent,body.specialties)
@@ -165,6 +166,7 @@ def routes(ME,DB,manage,require,audit):
             result=workflow(db,m,room,body,cfg)
             tasklog.step('复核权限与记录操作')
             manage(db,m,room)
+            manage(db,m,room,'grade')
             audit(db,m,'生成草稿 · '+ai.agents[body.agent][0],room)
             return result
 

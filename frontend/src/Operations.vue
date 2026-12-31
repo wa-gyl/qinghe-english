@@ -38,7 +38,7 @@ function selectUser(id:string){
 defineExpose({selectUser})
 function move(to:string){
  const action=to?'转至「'+roomName(to)+'」':'退班'
- act('move/'+student.value,'确认将 '+person(student.value)+' 从「'+roomName(props.room)+'」'+action+'？原班访问权限将撤销，历史记录留在原班。',{source:props.room,destination:to||null})
+ act('move/'+student.value,'确认将 '+person(student.value)+' 从「'+roomName(props.room)+'」'+action+'？原班访问权限将撤销，历史记录只读保留。已开考且未交卷的测试将继续限制 AI 答疑和专项练习至截止，建议先交卷。',{source:props.room,destination:to||null})
 }
 function unlink(){
  const [parent,child]=pair.value.split('/')

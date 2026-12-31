@@ -14,7 +14,8 @@ import Office from './Office.vue'
 import {ref,computed,nextTick} from 'vue'
 import {Headphones,Bell,RefreshCw,House,Users,MessagesSquare,ChartNoAxesCombined,NotebookPen,Sparkles,Menu,ClipboardCheck,BookOpen,LockKeyhole,UserRound,ArrowRight,LogOut,School,KeyRound,Eye,EyeOff} from 'lucide-vue-next'
 type Person={id:string,name:string,role:string,login?:string,member?:string,permissions?:string[]}
-type Me=Person & {specialties:Option[],institution:string,people:Person[],rooms:Person[]}
+type Me=Person & {archives:{id:string,name:string,student:string,learner:string}[],specialties:Option[],institution:string,people:Person[],rooms:Person[]}
+import ClassArchive from './ClassArchive.vue'
 const roles:Record<string,string>={admin:'管理员',teacher:'教师',student:'学生',parent:'家长'}
 const me=ref<Me>(),room=ref(''),teacher=ref(''),members=ref<Person[]>([])
 const login=ref(''),password=ref(''),newPass=ref(''),change=ref(false),show=ref(false),busy=ref(false),msg=ref('')
@@ -202,6 +203,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <Dashboard v-if="page==='home'" @visit="visit" @action="homeAction" :api="api" :epoch="epoch" :overview="office?.overview" :applications="office?.applications" :leaves="inbox?.leaves" :key="me.id+room" :me="me" :room="current" :members="members"
  :items="papers?.items" :rows="grading?.rows" :messages="inbox?.count" :reviews="office?.reviews"
  :report="report?.data"/>
+<ClassArchive v-if="page==='home'&&me.archives?.length" :key="me.id+epoch" :archives="me.archives" :api="api"/>
 <TaskCenter v-if="admin&&page==='tasks'" :api="api" :epoch="epoch"/>
 <AiStatus v-show="page==='ai'" v-if="admin" :api="api"/>
 <Classroom :recommendation="me.role==='student'?report?.data?.review.find(t=>t.ready)?.name:undefined" :student-name="me.name" @home="visit('home')" :initial="deckId" ref="lesson" v-if="classroom&&room" :key="me.id+room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>

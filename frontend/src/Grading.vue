@@ -3,7 +3,7 @@ import type {ReviewTopic} from './ReviewPlan.vue'
 import PracticeSet from './PracticeSet.vue'
 import {ref,watch,computed} from 'vue'
 import {ClipboardCheck} from 'lucide-vue-next'
-type Row={tailored:'待审核'|'已发放'|null,id:string,title:string,student:string,name:string,submitted:string,show_keys:boolean,version:number,total:number,maximum:number,released:string}
+type Row={departed_at?:string,tailored:'待审核'|'已发放'|null,id:string,title:string,student:string,name:string,submitted:string,show_keys:boolean,version:number,total:number,maximum:number,released:string}
 type Q={stem:string,options:string[],points:number,kind:string}
 type Paper={tags:{position:number,id:string,name:string,skill:string}[],id:string,title:string,questions:Q[],answers:Record<number,string>,keys:string[],scores:number[]|null}
 type Review=Paper & {automatic:(number|null)[],history:{scores:number[],version:number,total:number,note:string,created:string}[],photos:{id:string,question:number}[]}
@@ -41,7 +41,7 @@ async function approve(){
  draft.value=undefined;await load();msg.value='已发放至学生成绩页，练习不计入正式成绩。'
 }
 function state(r:Row){
- return !r.submitted?'未交':!r.version?'待复核':r.released?'已公布':'待公布'
+ return r.departed_at?'已离班':!r.submitted?'未交':!r.version?'待复核':r.released?'已公布':'待公布'
 }
 const filteredRows=computed(()=>rows.value.filter(r=>stage.value==='全部'||state(r)===stage.value))
 const incomplete=computed(()=>scores.value.some(x=>x===null||x===''))
@@ -148,13 +148,13 @@ defineExpose({rows})
 </div>
 <div v-else class="response">{{detail.answers[i]||'未作答'}}</div>
 <p v-if="detail.automatic[i]!=null">自动判分　{{detail.automatic[i]}} 分</p>
-<button v-else @click="run(()=>ai(i))">{{q.kind==='photo'?'识别手写并建议评分':'AI 辅助批改'}}</button>
+<button v-else-if="!selected.departed_at" @click="run(()=>ai(i))">{{q.kind==='photo'?'识别手写并建议评分':'AI 辅助批改'}}</button>
 <p v-if="hints[i]">{{hints[i].transcription}}　{{hints[i].comment}}　建议分：{{hints[i].score??'需人工判断'}}</p>
-<label>确认得分 <input type="number" min="0" :max="q.points" v-model.number="scores[i]"> / {{q.points}}</label>
+<label v-if="!selected.departed_at">确认得分 <input type="number" min="0" :max="q.points" v-model.number="scores[i]"> / {{q.points}}</label>
 </article>
 <details v-if="detail.history.length"><summary>历史成绩 · {{detail.history.length}} 个版本</summary>
 <p v-for="h in detail.history">V{{h.version}} · {{h.total}} 分 · {{new Date(h.created).toLocaleString()}} · {{h.note}}</p></details>
-<template v-if="rights.includes(detail.history.length?'edit':'record')">
+<p v-if="selected.departed_at">已离班 · 只读记录</p><template v-else-if="rights.includes(detail.history.length?'edit':'record')">
 <textarea v-model="note" :placeholder="detail.history.length?'改分原因（必填）':'复核备注（仅教师可见）'"/>
 <button class="primary" :disabled="incomplete" @click="run(save)">{{incomplete?'请先填写全部题目分数':'确认登记 · '+total+' 分'}}</button></template>
 <p v-else>无登记或修改成绩权限</p>
@@ -167,19 +167,19 @@ defineExpose({rows})
 <PracticeSet :base="insight" :assigned="a.id" :api="api" topic="" :days="0" @finished="emit('practiced')" @closed="assigned=assigned.filter(x=>x.id!==a.id)"/>
 </article>
 <div v-if="role==='teacher'" class="segments" aria-label="批改状态">
-<button v-for="s in ['全部','待复核','待公布','已公布','未交']" :key="s" :aria-pressed="stage===s" @click="stage=s">{{s}}</button></div>
+<button v-for="s in ['全部','待复核','待公布','已公布','未交','已离班']" :key="s" :aria-pressed="stage===s" @click="stage=s">{{s}}</button></div>
 <p v-if="!filteredRows.length" class="empty">{{rows.length?'没有符合条件的作业':'本班暂无成绩记录'}}</p>
 <template v-for="(r,i) in filteredRows">
 <div v-if="role==='teacher'&&r.id!==filteredRows[i-1]?.id" class="bar group"><b>{{r.title}}</b>
 <button v-if="rights.includes('publish')" @click="run(()=>visibility(r))">{{r.show_keys?'撤回答案':'公布答案'}}</button></div>
-<div class="bar record"><span class="studentName">{{r.name}} <small v-if="role!=='teacher'"> · {{r.title}}</small></span>
-<template v-if="role==='teacher'"><span>{{!r.submitted?'未交':!r.version?'待复核':r.total+' 分 · '+(r.released?'已公布':'待公布')}}</span>
-<template v-if="r.released&&rights.includes('publish')">
+<div class="bar record"><span class="studentName">{{r.name}} <small v-if="r.departed_at">已离班</small> <small v-if="role!=='teacher'"> · {{r.title}}</small></span>
+<template v-if="role==='teacher'"><span>{{!r.submitted?'未交':!r.version?(r.departed_at?'未批改':'待复核'):r.total+' 分 · '+(r.released?'已公布':'待公布')}}</span>
+<template v-if="!r.departed_at&&r.released&&rights.includes('publish')">
 <small v-if="r.tailored==='已发放'">专项已发放</small>
 <button v-else :class="{primary:r.tailored}" @click="run(()=>generate(r))">{{r.tailored?'审核专项练习':'小禾出题'}}</button>
 </template>
-<button v-if="r.submitted" @click="run(()=>review(r))">{{r.version?'查看记录':'批改'}}</button>
-<button v-if="r.version&&!r.released&&rights.includes('record')" @click="run(()=>release(r))">公布成绩</button></template>
+<button v-if="r.submitted" @click="run(()=>review(r))">{{r.departed_at||r.version?'查看记录':'批改'}}</button>
+<button v-if="!r.departed_at&&r.version&&!r.released&&rights.includes('record')" @click="run(()=>release(r))">公布成绩</button></template>
 <strong v-else>{{r.total}} / {{r.maximum}} 分</strong></div>
 </template>
 </template>

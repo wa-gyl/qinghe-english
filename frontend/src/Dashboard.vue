@@ -6,7 +6,7 @@ type Paper={id:string,title:string,due:string,submitted:string,published:string,
 type Deck={id:string,filename:string,position:number|null}
 const p=defineProps<{
  me:Person & {people:Person[],rooms:unknown[]},room?:{id:string,name:string,permissions?:string[]},members:Person[],
- items?:Paper[],rows?:{id:string,submitted:string,version:number}[],epoch:number,api:(url:string)=>Promise<any>,
+ items?:Paper[],rows?:{id:string,departed_at?:string,submitted:string,version:number}[],epoch:number,api:(url:string)=>Promise<any>,
  messages?:number,leaves?:number,reviews?:number,applications?:Record<string,string>[],
  overview?:{id:string,name:string,teachers:string,lessons:number,taught:number,unit:string}[],
  report?:{review:{name:string,ready:boolean|number,due:string|null}[],name:string,period:string,completion:number|null,assigned:number,submitted:number,tip:string,trend:{title:string,average:number|null}[]}
@@ -37,9 +37,9 @@ const stats=computed(()=>[
 const items=computed(()=>p.items??[])
 const review=computed(()=>p.report?.review.find(t=>t.ready))
 const drafts=computed(()=>items.value.filter(x=>!x.published).slice(0,3))
-const pending=computed(()=>p.rows?.filter(x=>x.submitted&&!x.version)??[])
+const pending=computed(()=>p.rows?.filter(x=>!x.departed_at&&x.submitted&&!x.version)??[])
 const activity=computed(()=>items.value.filter(x=>x.published).slice(0,5).map(x=>{
- const rows=p.rows?.filter(r=>r.id===x.id)??[]
+ const rows=p.rows?.filter(r=>!r.departed_at&&r.id===x.id)??[]
  return {...x,submitted:rows.filter(r=>r.submitted).length,total:rows.length,waiting:pending.value.filter(r=>r.id===x.id).length}
 }))
 const tasks=computed(()=>items.value.filter(x=>x.submitted||Date.parse(x.due)>now.value)

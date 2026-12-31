@@ -34,9 +34,16 @@ def digest(token):
 @app.middleware('http')
 async def guard(request:Request,call_next):
     if request.method not in ('GET','HEAD') and request.headers.get('X-Qinghe')!='1':
-        return JSONResponse({'detail':'请求来源无效'},403)
-    response=await call_next(request)
-    response.headers['Cache-Control']='no-store'
+        response=JSONResponse({'detail':'请求来源无效'},403)
+    else:
+        response=await call_next(request)
+    asset=request.url.path.startswith('/assets/') and response.status_code==200
+    response.headers['Cache-Control']='public, max-age=31536000, immutable' if asset else 'no-store'
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['Referrer-Policy']='no-referrer'
+    response.headers['Content-Security-Policy']=("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+        "object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "media-src 'self' blob: data:; worker-src 'self' blob:; form-action 'self'")
     response.headers['X-Frame-Options']='DENY'
     return response
 
@@ -63,17 +70,21 @@ class Credentials(BaseModel):
 @app.post(api+'/auth/login')
 def login(body:Credentials,response:Response,request:Request,db=DB):
     key=body.login.strip()
-    query(db,"DELETE FROM failures WHERE since<now()-interval '10 minutes'")
-    if query(db,'SELECT 1 FROM failures WHERE login=:l AND attempts>=8',l=key).first():
+    source=request.client.host
+    query(db,'SELECT pg_advisory_xact_lock(hashtext(:ip))',ip=source)
+    query(db,"DELETE FROM failures WHERE since<clock_timestamp()-interval '10 minutes'")
+    limits=query(db,'''SELECT count(*) total,count(*) FILTER(WHERE login=:l) own
+                       FROM failures WHERE source=:ip''',ip=source,l=key).one()
+    if limits.own>=8 or limits.total>=40:
         return JSONResponse({'detail':'尝试过多，请稍后重试'},429)
     row=query(db,'''SELECT m.id,m.active,m.approval,u.id account,u.password_hash,u.reset_until,u.reset_until<=now() expired FROM users u JOIN members m ON m.account=u.id
        WHERE u.login=:l ORDER BY m.active DESC,m.id LIMIT 1 FOR UPDATE OF u''',l=key).first()
     try:
         hasher.verify(row.password_hash if row else dummy,body.password)
     except VerifyMismatchError:
-        query(db,'INSERT INTO failures(login) VALUES(:l) ON CONFLICT(login) DO UPDATE SET attempts=failures.attempts+1',l=key)
+        query(db,'INSERT INTO failures(login,source,since) VALUES(:l,:ip,clock_timestamp())',l=key,ip=source)
         return JSONResponse({'detail':'账号或密码不正确'},401)
-    query(db,'DELETE FROM failures WHERE login=:l',l=key)
+    query(db,'DELETE FROM failures WHERE login=:l AND source=:ip',l=key,ip=source)
     if not row.active:
         reason={'pending':'教师账号待审核，请联系管理员通过审核后再登录',
                 'rejected':'教师账号审核未通过，请联系管理员'}
@@ -124,27 +135,35 @@ def me(m=ME,db=DB):
     if m.role=='parent':
         people=query(db,'''SELECT m.id,u.name,m.role FROM guardians g JOIN members m ON m.id=g.child
           JOIN users u ON m.account=u.id WHERE g.parent=:p AND m.active''',p=m.id).all()
-    return dict(m,people=people,rooms=rooms(m,db),
+    archives=[]
+    if m.role in ('student','parent'):
+        archives=query(db,'''SELECT DISTINCT c.id,c.name,a.student,u.name learner FROM attempts a
+          JOIN papers p ON p.id=a.paper JOIN classes c ON c.id=p.room
+          JOIN members s ON s.id=a.student JOIN users u ON u.id=s.account
+          WHERE c.org=:o AND s.active AND a.departed_at IS NOT NULL AND p.opens<=a.departed_at
+          AND (s.id=:m OR EXISTS(SELECT 1 FROM guardians WHERE parent=:m AND child=s.id))
+          ORDER BY c.name,u.name''',o=m.org,m=m.id).all()
+    return dict(m,people=people,rooms=rooms(m,db),archives=archives,
                 specialties=teaching.available(db,m.org) if m.role=='teacher' else [])
 
 def rooms(m,db):
-    return query(db,'''SELECT c.id,c.name,CASE WHEN a.role='teacher' THEN :rights ELSE a.permissions END permissions FROM classes c
+    return query(db,'''SELECT c.id,c.name,a.permissions FROM classes c
       LEFT JOIN access a ON a.room=c.id AND a.member=:m
       WHERE c.org=:o AND (:role='admin' OR (:role='student' AND a.member IS NOT NULL)
-      OR (:role='teacher' AND a.member IS NOT NULL)
+      OR (:role='teacher' AND 'view'=ANY(a.permissions))
       OR EXISTS(SELECT 1 FROM guardians g JOIN access x ON x.member=g.child
         JOIN members child ON child.id=g.child WHERE child.active AND x.room=c.id AND g.parent=:m))
-      ORDER BY c.name''',rights=permissions,o=m.org,m=m.id,role=m.role).all()
+      ORDER BY c.name''',o=m.org,m=m.id,role=m.role).all()
 
 @app.get(api+'/classes/{room}')
 def detail(room:UUID,m=ME,db=DB):
     if room not in [r.id for r in rooms(m,db)]:
         raise HTTPException(403,'无权查看此班级')
-    return query(db,'''SELECT a.member,u.name,a.role,CASE WHEN a.role='teacher' THEN :rights ELSE a.permissions END permissions FROM access a JOIN members x
+    return query(db,'''SELECT a.member,u.name,a.role,a.permissions FROM access a JOIN members x
       ON x.id=a.member JOIN users u ON u.id=x.account WHERE x.active AND a.room=:r AND
-      (:role IN ('admin','teacher') OR a.role='teacher' OR a.member=:m OR
+      (:role IN ('admin','teacher') OR (a.role='teacher' AND 'view'=ANY(a.permissions)) OR a.member=:m OR
        EXISTS(SELECT 1 FROM guardians WHERE parent=:m AND child=a.member)) ORDER BY a.role,u.name''',
-      r=room,m=m.id,role=m.role,rights=permissions).all()
+      r=room,m=m.id,role=m.role).all()
 
 Name=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=90)]
 
@@ -497,9 +516,10 @@ def office(m=ME,db=DB):
         accounts=query(db,"""SELECT x.id,u.name,u.login,x.role,x.approval,x.active,
             CASE WHEN u.reset_until<=now() THEN '临时密码已过期'
                  WHEN u.reset_until IS NOT NULL THEN '需用临时密码改密'
-                 WHEN f.attempts>=8 AND f.since>=now()-interval '10 minutes' THEN '登录暂时受限'
+                 WHEN EXISTS(SELECT 1 FROM failures f WHERE f.login=u.login AND f.since>=now()-interval '10 minutes'
+                    GROUP BY source HAVING count(*)>=8) THEN '部分来源登录受限'
             END AS warning
-            FROM members x JOIN users u ON x.account=u.id LEFT JOIN failures f ON f.login=u.login
+            FROM members x JOIN users u ON x.account=u.id
             WHERE x.org=:o AND x.role!='admin'
             ORDER BY (x.approval='pending') DESC,u.login""",o=m.org).all()
         pending=[x for x in accounts if x.approval=='pending']

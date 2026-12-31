@@ -346,7 +346,10 @@ def routes(ME,DB,manage,require,audit):
         name='班级整体'
         if student:
             person=query(db,'''SELECT u.name FROM members x JOIN users u ON u.id=x.account
-             JOIN access a ON x.id=a.member WHERE x.active AND x.role='student' AND x.id=:s AND a.room=:r
+             WHERE x.active AND x.role='student' AND x.id=:s
+             AND (EXISTS(SELECT 1 FROM access WHERE member=x.id AND room=:r)
+               OR EXISTS(SELECT 1 FROM attempts a JOIN papers p ON p.id=a.paper
+                         WHERE a.student=x.id AND p.room=:r AND p.opens<=a.departed_at))
              AND (:staff OR x.id=:m OR EXISTS(SELECT 1 FROM guardians WHERE parent=:m AND child=x.id))''',
              s=student,r=room,staff=teacher,m=m.id).first()
             require(person)
@@ -357,11 +360,11 @@ def routes(ME,DB,manage,require,audit):
             to_char(p.opens AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') opens,
             g.total,g.scores,g.version,g.released
             FROM papers p JOIN attempts a ON p.id=a.paper JOIN members x ON x.id=a.student
-            JOIN users u ON u.id=x.account JOIN access ac ON ac.room=p.room AND ac.member=x.id
+            JOIN users u ON u.id=x.account
             LEFT JOIN LATERAL (SELECT total,scores,released,version FROM marks
             WHERE paper=p.id AND student=a.student AND (:staff OR released IS NOT NULL)
             ORDER BY version DESC LIMIT 1) g ON true
-            WHERE p.room=:r AND p.published IS NOT NULL AND p.opens<=now() AND x.active
+            WHERE p.room=:r AND p.published IS NOT NULL AND p.opens<=now() AND x.active AND (a.departed_at IS NULL OR p.opens<=a.departed_at)
             AND (:days=0 OR p.opens>=now()-make_interval(days=>:days))
             AND (:whole OR a.student=:s) ORDER BY p.opens,p.id,u.name''',
             staff=teacher,r=room,days=days,whole=not student,s=student or m.id).all()
@@ -379,7 +382,9 @@ def routes(ME,DB,manage,require,audit):
         lessons=query(db,'''SELECT p.lesson,p.taught,b.title book,l.unit,l.title,s.completed
                FROM progress p JOIN lessons l ON l.id=p.lesson JOIN books b ON b.id=l.book
                LEFT JOIN study_log s ON s.room=p.room AND s.lesson=p.lesson AND s.student=:s
-               WHERE p.room=:r ORDER BY p.taught DESC,l.position''',s=student or m.id,r=room).all()
+               WHERE p.room=:r AND (:staff OR s.completed IS NOT NULL OR EXISTS(
+               SELECT 1 FROM access WHERE room=:r AND member=:s))
+               ORDER BY p.taught DESC,l.position''',s=student or m.id,r=room,staff=teacher).all()
         data.update(room=room_row.name,name=name,group=not student,lessons=lessons,
                     period=f'近 {days} 天' if days else '全部时间',
                     scope='教师版 · 最新确认成绩' if teacher else '家庭版 · 仅已公布成绩')
@@ -405,7 +410,7 @@ def routes(ME,DB,manage,require,audit):
         ids={(t.skill,t.name):t.id for tags in mapping.values() for t in tags}
         runs=query(db,"""SELECT d.topic,count(DISTINCT d.student) learners,count(*) rounds,
                     sum(cardinality(d.scores)) attempted,sum(cardinality(array_positions(d.scores,true))) passed
-                    FROM practice_runs d JOIN access a ON a.member=d.student AND a.room=d.room
+                    FROM practice_runs d
                     JOIN members x ON x.id=d.student AND x.active
                     WHERE d.room=:r AND (:whole OR d.student=:s) AND d.finished IS NOT NULL
                     AND (:days=0 OR d.finished>=now()-make_interval(days=>:days))
@@ -444,6 +449,8 @@ def routes(ME,DB,manage,require,audit):
 
     @router.post('/plan')
     def plan(room:UUID,student:UUID|None=None,days:int=28,m=ME,db=DB):
+        if m.role!='teacher':
+            require(query(db,'SELECT 1 FROM access WHERE room=:r AND member=:s',r=room,s=student).first())
         data=report(room,student,days,'view',m,db)
         with tasklog.track(m,'insight',room):
             return advice(data,ai.settings(db,m.org,'insight'),'class' if not student else m.role)

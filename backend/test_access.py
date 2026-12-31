@@ -1791,7 +1791,7 @@ def test_chapter_access(db,monkeypatch):
     assert t.post('library',json=dict(item,shared=True)).status_code==403
     assert t.post('library',json=dict(item,title='Answer key')).status_code==422
     assert t.post('library',json=dict(item,text='Unit 1\nA\nUnit 2\nB')).status_code==422
-    query(db,"INSERT INTO access VALUES(:o,:r,:m,'teacher','{}')",o=teacher.org,r=b,m=teacher.id)
+    query(db,"INSERT INTO access VALUES(:o,:r,:m,'teacher','{view,publish,teach}')",o=teacher.org,r=b,m=teacher.id)
     assert t.put('classes/'+b+'/books/'+book).is_success
     key=t.post('library',json=item).json()['id']
     assert s.get('library/'+key+'/review').status_code==403
@@ -2057,3 +2057,98 @@ def test_repeated_reply_changes_method(monkeypatch):
     r=classroom.hint('I go yesterday.',None,cfg,history=history,skill='grammar_tutor',decision=decision)
     assert '最小对比' in prompts[0] and '情境教学' in prompts[1]
     assert decision['level']==0 and 'assessment' not in r
+
+
+def test_late_enrollment_and_archive(db):
+    from datetime import datetime,timezone,timedelta
+    from uuid import uuid4
+    admin,t,s,p,other=[client(x) for x in ('admin','teacher','student','parent','student2')]
+    sid=s.get('me').json()['id']
+    first=t.get('me').json()['rooms'][0]['id']
+    second=other.get('me').json()['rooms'][0]['id']
+    base='classes/'+first
+    def move(src,dest):
+        assert admin.post('admin/move/'+sid,json=dict(source=src,destination=dest)).is_success
+    def publish(start):
+        key=str(uuid4())
+        path=base+'/papers/'+key
+        data=dict(title='Quiz',category='期中测试',opens=start.isoformat(),due=(start+timedelta(days=1)).isoformat(),
+                  questions=[dict(stem='Read',key='secret')])
+        assert t.put(path,json=data).is_success
+        assert t.post(path+'/publish',json=dict(revision=1)).is_success
+        return key
+    assert admin.post('admin/move/'+other.get('me').json()['id'],json=dict(source=second,destination=first)).is_success
+    move(first,None)
+    now=datetime.now(timezone.utc)-timedelta(minutes=1)
+    old=publish(now)
+    query(db,"UPDATE papers SET opens=now()-interval '2 days',due=now()-interval '1 day' WHERE id=:p",p=old)
+    key=publish(now)
+    future=publish(now+timedelta(days=2))
+    assert s.post('requests',json=dict(room=first)).is_success
+    request=admin.get('office').json()['requests'][0]['digest']
+    assert admin.patch('requests/'+request,json=dict(approve=True)).is_success
+    assert s.get(base+'/papers/'+key).is_success
+    assert {str(x.paper) for x in query(db,'SELECT paper FROM attempts WHERE student=:s',s=sid)}=={key,future}
+    assert s.post(base+'/papers/'+key+'/submit',json=dict(revision=0)).is_success
+    review=base+'/grading/'+key+'/reviews/'+sid
+    assert t.put(review,json=dict(scores=[1],version=0)).is_success
+    assert t.post(review+'/release?version=1').is_success
+    active=publish(now)
+    move(first,second)
+    assert s.get(base+'/papers').status_code==403
+    assert t.get(review).is_success and t.put(review,json=dict(scores=[2],version=1,note='test')).status_code==403
+    for viewer in (s,p):
+        assert viewer.get('me').json()['archives'][0]['id']==first
+        assert viewer.get(base+'/grading').json()[0]['total']==1
+        assert viewer.get(base+'/insights?student='+sid).json()['graded']==1
+    assert other.get(base+'/insights?student='+sid).status_code==403
+    coach='classes/'+second+'/decks/coach'
+    assert s.post(coach,json=dict(text='练习')).status_code==423
+    query(db,"UPDATE papers SET opens=now()-interval '2 days',due=now()-interval '1 day' WHERE id=:p",p=active)
+    assert s.post(coach,json=dict(text='练习')).status_code!=423
+    late=publish(now)
+    move(second,first)
+    assert s.get(base+'/papers/'+late).is_success
+    assert not s.get('me').json()['archives']
+    assert s.get(base+'/grading').json()[0]['total']==1
+
+
+def test_login_sources(db):
+    path='/api/v1/auth/login'
+    def login(source,name):
+        c=TestClient(app,client=(source,1234))
+        return c.post(path,json=dict(login=name,password='local-fixture'),headers={'X-Qinghe':'1'})
+    query(db,"INSERT INTO failures(login,source) SELECT 'student','first' FROM generate_series(1,8)")
+    assert login('first','student').status_code==429
+    assert login('second','student').is_success
+    assert login('first','student').status_code==429
+    query(db,"INSERT INTO failures(login,source) SELECT i::text,'first' FROM generate_series(1,32) i")
+    assert login('first','teacher').status_code==429
+    query(db,"UPDATE failures SET since=now()-interval '11 minutes'")
+    assert login('first','student').is_success
+
+
+def test_teacher_restrictions(db):
+    from uuid import uuid4
+    t=client('teacher')
+    base='classes/'+t.get('me').json()['rooms'][0]['id']
+    query(db,"UPDATE access SET permissions='{view}' WHERE role='teacher'")
+    assert t.get('me').json()['rooms'][0]['permissions']==['view']
+    assert next(x for x in t.get(base).json() if x['role']=='teacher')['permissions']==['view']
+    for path in ('/papers','/grading','/insights'):
+        assert t.get(base+path).status_code==403
+    assert t.put(base+'/messages/'+str(uuid4()),json=dict(status='approved',reply='同意')).status_code==403
+    query(db,"UPDATE access SET permissions='{publish}' WHERE role='teacher'")
+    assert t.get(base).status_code==403 and t.get(base+'/papers').status_code==403
+
+
+def test_dialog_key_and_headers(tmp_path):
+    import classroom
+    path=tmp_path/'dialog'
+    token=classroom.dialog_cipher(path).encrypt(b'lesson')
+    assert classroom.dialog_cipher(path).decrypt(token)==b'lesson'
+    assert path.stat().st_mode & 0o077==0
+    r=TestClient(app).get('/api/v1/me')
+    assert r.headers['Cache-Control']=='no-store'
+    assert r.headers['X-Content-Type-Options']=='nosniff' and r.headers['Referrer-Policy']=='no-referrer'
+    assert "frame-ancestors 'none'" in r.headers['Content-Security-Policy']

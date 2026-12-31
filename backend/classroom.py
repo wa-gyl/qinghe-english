@@ -16,6 +16,7 @@ from uuid import UUID
 
 import ai
 import knowledge
+import practice
 import teaching
 import tutor_prompt
 import pedagogy
@@ -27,7 +28,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from db import query
+from db import query, root
 
 
 class Page(BaseModel):
@@ -54,7 +55,20 @@ class Position(BaseModel):
 
 
 # Authenticated context for the last six turns. Only standalone sessions may opt into storage.
-dialogs=Fernet(Fernet.generate_key())
+def dialog_cipher(path):
+    if not path.exists():
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile(dir=path.parent) as tmp:
+            tmp.write(Fernet.generate_key())
+            tmp.flush()
+            try:
+                path.hardlink_to(tmp.name)
+            except FileExistsError:
+                pass
+    return Fernet(path.read_bytes())
+
+
+dialogs=dialog_cipher(root/'.dialog-key')
 
 
 def pack_turns(scope,turns,summary=()):
@@ -667,10 +681,7 @@ def routes(ME,DB,manage,require,audit):
 
     def guard(room,m,db):
         check(db,m,room)
-        if query(db,'''SELECT 1 FROM attempts a JOIN papers p ON a.paper=p.id
-            JOIN access x ON x.room=p.room AND x.member=a.student
-            WHERE a.student=:m AND a.submitted IS NULL AND p.category IN ('课堂测试','单元测试','期中测试','期末测试')
-            AND p.published IS NOT NULL AND p.opens<=clock_timestamp() AND p.due>clock_timestamp()''',m=m.id).first():
+        if practice.active_test(db,m.id):
             raise HTTPException(423,'有正在进行的测试，暂时关闭问答')
 
     def homework(db,m,room,paper,index):

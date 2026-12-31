@@ -181,11 +181,11 @@ def tokens(s):
 # Filter before ranking, embedding lookup and external reranking.
 STAFF="""((r.room IS NULL AND (r.owner=:m OR r.shared OR :m=ANY(r.readers)))
     OR (r.room IS NOT NULL AND (:all_rooms OR r.room=:room)
-        AND EXISTS(SELECT 1 FROM access a WHERE a.room=r.room AND a.member=:m AND a.role='teacher')))"""
+        AND EXISTS(SELECT 1 FROM access a WHERE a.room=r.room AND a.member=:m AND a.role='teacher' AND 'view'=ANY(a.permissions))))"""
 
 STUDENT="""r.student_safe AND (r.room IS NULL OR r.room=:room)
     AND EXISTS(SELECT 1 FROM access a WHERE a.room=:room AND a.member=:m AND a.role='student')
-    AND EXISTS(SELECT 1 FROM access x WHERE x.room=:room AND x.member=r.owner AND x.role='teacher')
+    AND EXISTS(SELECT 1 FROM access x WHERE x.room=:room AND x.member=r.owner AND x.role='teacher' AND 'view'=ANY(x.permissions))
     AND (EXISTS(SELECT 1 FROM progress g WHERE g.lesson=r.lesson AND g.room=:room AND g.taught<=current_date)
       OR (r.room=:room AND r.preview>0 AND EXISTS(
         SELECT 1 FROM class_books cb WHERE cb.room=:room AND cb.book=l.book
@@ -271,7 +271,7 @@ def routes(ME,DB,require,audit):
             WHERE x.org=:o AND x.role='teacher' AND x.active AND x.id<>:m ORDER BY u.name""",o=m.org,m=m.id).all()
         lessons=query(db,"""SELECT l.id,b.title book,l.unit,l.title,ARRAY(SELECT room FROM class_books WHERE book=b.id) rooms FROM lessons l JOIN books b ON b.id=l.book
             WHERE b.org=:o AND b.owner=:m ORDER BY b.title,l.position""",o=m.org,m=m.id).all()
-        rooms=query(db,"SELECT c.id,c.name FROM classes c JOIN access a ON a.room=c.id WHERE a.member=:m AND a.role='teacher' ORDER BY c.name",m=m.id).all()
+        rooms=query(db,"SELECT c.id,c.name FROM classes c JOIN access a ON a.room=c.id WHERE a.member=:m AND a.role='teacher' AND 'view'=ANY(a.permissions) ORDER BY c.name",m=m.id).all()
         return dict(rooms=rooms,resources=[dict(r,readers=r.readers if r.mine else []) for r in rows],teachers=teachers,
                     lessons=lessons,embedding=ai.configured(ai.settings(db,m.org,'embedding')),pgvector=storage(db),rerank=ai.configured(ai.settings(db,m.org,'rerank')))
 
@@ -325,7 +325,7 @@ def routes(ME,DB,require,audit):
             body.preview=0
         if body.room:
             require(m.role=='teacher' and not body.shared and not body.readers and query(db,
-                "SELECT 1 FROM access WHERE room=:r AND member=:m AND role='teacher' AND org=:o",
+                "SELECT 1 FROM access WHERE room=:r AND member=:m AND role='teacher' AND 'view'=ANY(permissions) AND 'publish'=ANY(permissions) AND org=:o",
                 r=body.room,m=m.id,o=m.org).first())
             if lesson:
                 require(query(db,"SELECT 1 FROM class_books cb JOIN lessons l ON l.book=cb.book WHERE l.id=:l AND cb.room=:r",

@@ -39,7 +39,7 @@ def seed(db, password):
             room=query(db,'INSERT INTO classes(org,name) VALUES(:o,:n) RETURNING id',o=org,n=name).one().id
             query(db,"INSERT INTO access VALUES(:o,:r,:m,'student','{}')",o=org,r=room,m=ids[student])
             if student=='student':
-                query(db,"INSERT INTO access VALUES(:o,:r,:m,'teacher','{view,grade,publish,teach,enroll,record,edit,approve}')",o=org,r=room,m=ids['teacher'])
+                query(db,"INSERT INTO access VALUES(:o,:r,:m,'teacher','{view,grade,publish,teach,export,record,edit,approve}')",o=org,r=room,m=ids['teacher'])
         query(db,'INSERT INTO guardians(org,parent,child) VALUES(:o,:p,:c)',o=org,p=ids['parent'],c=ids['student'])
 
 if __name__=='__main__':

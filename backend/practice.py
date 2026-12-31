@@ -85,13 +85,17 @@ class Submission(BaseModel):
     answers:list[StrictInt]=Field(min_length=3,max_length=3)
 
 
+def active_test(db,student):
+    return query(db,"""SELECT 1 FROM attempts a JOIN papers p ON a.paper=p.id
+            WHERE a.student=:s AND (a.departed_at IS NULL OR p.opens<=a.departed_at)
+            AND a.submitted IS NULL AND p.category IN ('课堂测试','单元测试','期中测试','期末测试')
+            AND p.published IS NOT NULL AND p.opens<=clock_timestamp() AND p.due>clock_timestamp()""",s=student).first()
+
+
 def authorize(db,m,room,require):
     require(m.role=='student' and query(db,"SELECT 1 FROM access WHERE member=:s AND room=:r AND role='student'",
                                         s=m.id,r=room).first())
-    if query(db,"""SELECT 1 FROM attempts a JOIN papers p ON a.paper=p.id
-            JOIN access x ON x.room=p.room AND x.member=a.student WHERE a.student=:s
-            AND a.submitted IS NULL AND p.category IN ('课堂测试','单元测试','期中测试','期末测试')
-            AND p.published IS NOT NULL AND p.opens<=clock_timestamp() AND p.due>clock_timestamp()""",s=m.id).first():
+    if active_test(db,m.id):
         raise HTTPException(423,'测试期间暂停专项练习')
 
 

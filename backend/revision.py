@@ -32,8 +32,7 @@ def plan(db,room,student):
     rows=query(db,"""WITH latest AS (
         SELECT DISTINCT ON (g.paper,g.student) g.paper,g.student,g.scores,g.released
         FROM marks g JOIN papers p ON p.id=g.paper
-        JOIN access a ON a.member=g.student AND a.room=p.room
-        JOIN members m ON m.id=a.member AND m.active
+        JOIN members m ON m.id=g.student AND m.active
         WHERE p.room=:room AND p.published IS NOT NULL AND p.opens<=now()
           AND g.released IS NOT NULL AND (:whole OR g.student=:student)
         ORDER BY g.paper,g.student,g.version DESC

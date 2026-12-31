@@ -266,6 +266,7 @@ def routes(ME,DB,manage,require):
             fields['due']='截止时间已过，请选择以后的时间'
         if fields:
             return JSONResponse({'detail':next(iter(fields.values())),'fields':fields},422)
+        query(db,'SELECT id FROM classes WHERE id=:r FOR NO KEY UPDATE',r=room)
         query(db,'UPDATE papers SET published=now() WHERE id=:p',p=paper)
         rows=query(db,'''INSERT INTO attempts(paper,student) SELECT :p,a.member FROM access a
             JOIN members m ON m.id=a.member WHERE a.room=:r AND a.role='student' AND m.active RETURNING student''',p=paper,r=room).all()
