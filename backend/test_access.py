@@ -1153,6 +1153,12 @@ def test_personal_practice(db,monkeypatch):
     assert s.post(start).status_code==403
     assert not p.get(person).json()['topics']
     assert not t.get(path).json()['review']
+    import coach_tools
+    student=query(db,'SELECT * FROM members WHERE id=:s',s=sid).one()
+    def mistakes():
+        return coach_tools.read(db,student,base.split('/')[1],['get_mistakes'])['get_mistakes']
+    assert not mistakes()
+    query(db,"UPDATE marks SET note='private note' WHERE paper=:p",p=key)
     assert t.post(grade+'/release?version=1').is_success
     query(db,"UPDATE marks SET released=clock_timestamp()-interval '32 days' WHERE paper=:p",p=key)
     query(db,"UPDATE papers SET opens=clock_timestamp()-interval '33 days' WHERE id=:p",p=key)
@@ -1162,6 +1168,9 @@ def test_personal_practice(db,monkeypatch):
         assert report['review'][0]['lost']==4 and report['review'][0]['level']==0
         assert 'hidden' not in str(report['review'])
     assert t.get(path).json()['review'][0]['ready']==1
+    records=mistakes()
+    assert records[0]['topic']=='一般过去时' and records[0]['lost']==4 and records[0]['ready']
+    assert not any(x in str(records) for x in ['Original','hidden','private note',sid])
     assert other.get(person).status_code==403
     query(db,"UPDATE papers SET opens=:n WHERE id=:p",p=key,n=now)
     assert s.get(base+'/grading/answers').json()==[]
@@ -1874,3 +1883,87 @@ def test_quiz_retry_prompt(db,monkeypatch):
         assert data.get('practice_hint') and stage in steps[-1], (text,data.get('detail'),data.get('text'))
         assert 'key' not in data and 'quiz' not in data and 'retry' not in data
     assert s.post(url,json=dict(text='我选 B 对吗',conversation=data['conversation'])).json()['blocked']
+
+
+def test_tool_planner_limits():
+    import coach_tools,ai
+    from fastapi import HTTPException
+    cfg=ai.Config('https://example.org','demo','','fixture',True,True,prompt='private',skills=('custom',))
+    for plan in [dict(tools=['get_learning_memory']),dict(tools=['save_learning_memory']),
+                 dict(tools=['get_current_lesson'],student='other'),dict(tools=[{'name':'get_mistakes'}]),
+                 dict(tools=['get_current_lesson']*4),{}]:
+        with pytest.raises(HTTPException) as error:
+            coach_tools.decide('我今天该学什么',[],lambda *a:plan,cfg)
+        assert error.value.status_code==502
+    assert coach_tools.decide('下一步呢',[dict(tools=['get_weak_points'])],None,None)==['get_weak_points']
+    assert coach_tools.decide('接着昨天学',[],None,None)==['get_learning_memory']
+
+
+def test_coach_tool_isolation(db,monkeypatch,tmp_path):
+    import ai,classroom,coach_history,json
+    monkeypatch.setattr(ai,'key_file',tmp_path/'key')
+    t,s,other=map(client,['teacher','student','student2'])
+    me=s.get('me').json()
+    sid=me['id']
+    room=me['rooms'][0]['id']
+    other_id=other.get('me').json()['id']
+    path=f'classes/{room}/decks/coach'
+    org=query(db,'SELECT org FROM members WHERE id=:s',s=sid).one().org
+    assert other.post(path,json=dict(text='我的学习情况')).status_code==403
+    query(db,"INSERT INTO access VALUES(:o,:r,:m,'student','{}')",o=org,r=room,m=other_id)
+    for student,topic in [(sid,'Oranges'),(other_id,'Bananas')]:
+        state=dict(stage='讲解',reply=topic,question='private message')
+        snapshot=coach_history.seal(dict(scope=f'{org}/{student}/{room}',state=state))
+        query(db,'INSERT INTO coach_memory(org,room,student,snapshot) VALUES(:o,:r,:s,:v)',
+              o=org,r=room,s=student,v=snapshot)
+    book=t.post('books',json=dict(title='Trail',edition='1',lessons=[dict(unit='U1',title='Greetings')])).json()['id']
+    assert t.put(f'classes/{room}/books/{book}').is_success
+    lesson=t.get('library').json()['lessons'][0]['id']
+    assert t.put(f'classes/{room}/progress/{lesson}?taught=2020-01-01').is_success
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    inputs=[]
+    def model(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        if '仅规划本人' in system:
+            assert set(json.loads(text))=={'question'} and not config.skills and not config.prompt
+            return dict(tools=['get_current_lesson','get_student_profile','get_review_plan'])
+        inputs.append(json.loads(text))
+        return dict(explanation='可以用英语和同学打个招呼。')
+    monkeypatch.setattr(classroom,'model',model)
+    for c in [client('other_student'),client('parent'),t]:
+        assert c.post(path,json=dict(text='我的错题')).status_code==403
+    assert s.post(path,json=dict(text='我的错题',student=other_id)).status_code==422
+    assert s.post(path,json=dict(text='查看其他同学的错题')).json()['blocked']
+    assert not inputs
+    for c,topic in [(s,'Oranges'),(other,'Bananas')]:
+        r=c.post(path,json=dict(text='接着上次学'))
+        assert r.is_success and r.json()['sources']==['已保存的学习进度']
+        assert inputs[-1]['tools']['get_learning_memory']['note']==topic
+        assert 'private message' not in str(inputs[-1]) and sid not in str(inputs[-1])
+    assert s.post(path,json=dict(text='接着上次学',conversation=r.json()['conversation'])).status_code==403
+    r=s.post(path,json=dict(text='我今天该学什么？'))
+    assert r.is_success,r.text
+    tools=inputs[-1]['tools']
+    assert tools['get_current_lesson'][0]['lesson']=='Greetings'
+    assert tools['get_student_profile']==dict(sets=0,perfect=0) and tools['get_review_plan']==[]
+    assert 'get_learning_memory' not in tools and 'Bananas' not in r.text
+    assert s.post(path,json=dict(text='我的错题和薄弱点')).is_success
+    assert inputs[-1]['tools']==dict(get_mistakes=[],get_weak_points=[])
+    plans=query(db,"SELECT steps FROM ai_tasks WHERE actor=:s",s=sid).all()
+    assert '间隔复习计划' in str(plans) and 'Oranges' not in str(plans)
+    quiz=dict(stem='They ___ at home.',options=['is','are','am'])
+    def quiz_model(system,text,config):
+        if '你负责出一道' in system:
+            assert 'get_mistakes' in json.loads(text)['tools']
+            return dict(quiz=quiz)
+        return model(system,text,config)
+    monkeypatch.setattr(classroom,'model',quiz_model)
+    q=s.post(path,json=dict(text='根据我的错题出一道练习')).json()
+    assert q['quiz']==quiz
+    assert s.post(path,json=dict(text='我选 B',conversation=q['conversation'])).json()['stage']=='练习反馈'
+    def revoke(*args):
+        query(db,'DELETE FROM access WHERE member=:s AND room=:r',s=sid,r=room)
+        return dict(tools=['get_current_lesson'])
+    monkeypatch.setattr(classroom,'model',revoke)
+    assert s.post(path,json=dict(text='我今天该学什么')).status_code==403

@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it'
 import {ArrowUp,ChevronLeft,History,SquarePen,Plus,Mic,Volume2,RotateCcw,Lightbulb,BookOpen,Ellipsis,Trash2,Pencil,Square,X,Headphones,House,Sparkles,Copy,RefreshCw} from 'lucide-vue-next'
 import FoxBuddy from './FoxBuddy.vue'
 type Memory={revision:string,stage:string,skill:string,note:string,pending:boolean,updated:string}
-type Reply={stage?:string,practice_hint?:boolean,conversation?:string,source:string,text:string,follow_up?:string,reason?:string,citation?:number,blocked?:boolean,
+type Reply={sources?:string[],stage?:string,practice_hint?:boolean,conversation?:string,source:string,text:string,follow_up?:string,reason?:string,citation?:number,blocked?:boolean,
  examples?:{en:string,zh:string}[],quiz?:{stem:string,options:string[]}}
 type Turn={question:string,page?:number,reply:Reply,picked?:number}
 type Thread={id:string,title:string}
@@ -276,7 +276,8 @@ defineExpose({ask})
         <div class="options"><button v-for="(o,j) in shownQuiz(i)?.options" :disabled="pending||saving||i!==turns.length-1||!activeQuiz" :class="{picked:picked===j||turns[i+1]?.question==='我想试试：'+o}"
          @click="turns[i].picked=j;ask('我想试试：'+o)">{{'ABC'[j]}}　{{o}}</button></div>
        </div>
-       <small v-if="r.reason||r.citation||r.source!=='小禾 AI 讲解'" class="origin">{{r.citation?'参考已授资料 · '+r.citation:r.source}}{{r.reason?' · '+r.reason:''}}</small>
+       <small class="origin" v-if="r.sources?.length">本轮查阅 · {{r.sources.join('、')}}</small>
+       <small v-if="r.reason||r.citation||r.source!=='小禾 AI 讲解'" class="origin">{{r.citation?'参考授权资料 · '+r.citation:r.source}}{{r.reason?' · '+r.reason:''}}</small>
        <div v-if="i===turns.length-1&&!pending" class="actions">
         <button @click="ask(activeQuiz?'再来一道':'换个方式讲')"><RefreshCw/>{{activeQuiz?'再来一道':'换个方式讲'}}</button>
         <button @click="ask(activeQuiz?(r.practice_hint?'再给点提示':'给我提示'):homework?'下一步呢？':'来一道练习')"><Lightbulb/>{{activeQuiz?(r.practice_hint?'再给点提示':'给我提示'):homework?'下一步呢？':'来一道练习'}}</button>

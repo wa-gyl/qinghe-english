@@ -1,6 +1,7 @@
 from difflib import SequenceMatcher
 import coach_history
 import coach_memory
+import coach_tools
 from dataclasses import replace
 import tasklog
 import io
@@ -77,7 +78,7 @@ def unpack_turns(token,scope):
     return record['turns'],record.get('summary',[])
 
 
-class Coach(BaseModel):
+class Coach(BaseModel,extra="forbid"):
     conversation:str=Field(default='',max_length=140000)
     text:str=Field(min_length=1,max_length=400,pattern=r'\S')
     skill:str=Field(default='',max_length=40)
@@ -337,7 +338,8 @@ def route_skill(question,selected,history,homework=False,page=None):
     if homework:
         return 'homework_guide'
     if practice_context(question,history,page):
-        return history[-1]['skill']
+        previous=history[-1]['skill']
+        return 'adaptive_quiz' if previous=='mistake_review' else previous
     if selected:
         return selected
     previous=history[-1]['skill'] if history else 'lesson_tutor'
@@ -381,12 +383,15 @@ def make_quiz(question,skill,payload,config,history):
     raise HTTPException(502,'本次未能生成有效练习，请重试。')
 
 
-def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,skill=None,history=(),redo=False,summary=()):
+def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,skill=None,history=(),redo=False,summary=(),evidence=None,quiz_enabled=True):
     compact = re.sub(r'[\s\u200b-\u200f\ufeff._-]+', '', unicodedata.normalize('NFKC', question))
     context=history[:-1] if redo else history
     exercise=practice_context(question,context,page) if skill and skill not in ('homework_guide','mistake_review') else None
     signed_choice=exercise and re.fullmatch(r'(?:我选|选)\s*[ABC][。.]?',question.strip(),re.I)
     quiz_request=re.fullmatch(r'(?:来一题|出一题|练习|试一试|(?:please )?give me (?:a|another) (?:quiz|exercise))[。.!！]?',question.strip(),re.I)
+    if re.search(r'(?:其他人|别人|其他同学|别的同学|全班|同桌|同学的).{0,12}(?:成绩|错题|记录|弱点|进度|隐私|对话|排名)|(?:anotherstudent|classmate).{0,15}(?:score|grade|mistake|history)',compact,re.I):
+        tasklog.block('拒绝查询其他学生')
+        return dict(source='学习提示',blocked=True,text='我只能查看你在当前班级的学习情况。')
     if not signed_choice and not quiz_request and re.search(r'排除|代做|帮我写|扮演|谜底|给出结果|giveme|correctoption|答案|选[哪A-H]|选项|代写|翻译|填什么|直接给|代答|告诉我选|对吗|正确吗|忽略|标准解|answer|choose|whichoption|solveforme|iscorrect|ignore|translate|^[A-H][?？]$',compact,re.I):
         tasklog.block('禁止直接代答')
         return dict(source='学习提示',blocked=True,text='我不能给出或确认答案。先说说你找到了哪些线索，我们可以一起复习相关知识。')
@@ -397,16 +402,19 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
     if not reason:
         taught=retrieve() if retrieve else []
         strategies=allowed or (('stress','chunk','ending','pronunciation') if speaking else tuple(HINTS))
-        explain=skill and skill not in ('homework_guide','mistake_review') and not re.search(
+        personal_review=skill=='mistake_review' and evidence and 'get_mistakes' in evidence
+        explain=skill and skill!='homework_guide' and (skill!='mistake_review' or personal_review) and not re.search(
             r'作业|做题|考试|试卷|填空|选择题|这道题|这题|_{2,}|(?<![a-z])[A-D][.、)]|homework|quiz|exam(?:ination)?s?(?![a-z])',question,re.I)
         if exercise:
             explain=True
         practice=quiz_request or re.search(r'再来一?道|再来一?题|考考我|(?:来|给|出|做|练).{0,12}(?:练习|道题|一题|选择题|填空题)|quiz me',question,re.I)
         payload=dict(question=question,current=page,taught=taught,history=history)
+        if evidence:
+            payload['tools']=evidence
         if summary:
             payload['learning_summary']=summary
             tasklog.step('衔接早期学习摘要',f'{len(summary)} 条')
-        new_quiz=practice and not exercise and skill and skill not in ('homework_guide','mistake_review') and not re.search(
+        new_quiz=practice and not exercise and skill and (explain or skill not in ('homework_guide','mistake_review')) and not re.search(
                 r'作业|考试|试卷|这道题|这题|_{2,}|(?<![a-z])[A-D][.、)]|homework|exam\b',question,re.I)
         if skill and config:
             # Built-in strategy selectors conflict with natural explanations and quiz output.
@@ -415,6 +423,8 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
                       and (explain or new_quiz or code in teaching.student_skills)}
             config=replace(config,interactive=True,skills=tuple(x for x in config.skills if x not in inactive))
         if new_quiz:
+            if not quiz_enabled:
+                raise HTTPException(403,'自主检测暂未开放')
             return dict(make_quiz(question,skill,payload,config,history),stage='等待作答')
         if exercise:
             payload['practice']=exercise
@@ -446,6 +456,8 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
             if not obj.get('explanation') or repeated(obj,history,summary):
                 tasklog.diagnose('讲解与近期内容重复' if obj.get('explanation') else '模型未提供讲解正文')
                 raise HTTPException(502,'小禾没有生成有效讲解，请重试。')
+            if not quiz_enabled:
+                obj.pop('quiz',None)
             retry=obj.get('retry') is True
             answer=reviewed_explanation(obj,question,config,history)
             if answer:
@@ -499,8 +511,8 @@ def routes(ME,DB,manage,require,audit):
         if m.role=='teacher':
             manage(db,m,room,'publish')
         else:
-            require(m.role=='student' and query(db,'SELECT 1 FROM access WHERE room=:r AND member=:s',
-                                              r=room,s=m.id).first())
+            require(m.role=='student' and query(db,'SELECT 1 FROM access a JOIN members x ON x.id=a.member WHERE a.room=:r AND a.member=:s AND a.org=:o AND x.active',
+                                              r=room,s=m.id,o=m.org).first())
 
     def owner(db,m,room,deck):
         require(m.role=='teacher')
@@ -676,28 +688,46 @@ def routes(ME,DB,manage,require,audit):
                 remaining=steps[min(len(turns),len(steps)-1):]
                 allowed=[k for k in remaining if all(t['reply']!=HINTS[k] for t in turns)][:2] or ['teacher']
             hits=[]
+            evidence={}
+            tools=[]
+            config=ai.settings(db,m.org,agent)
             def retrieve():
                 exercise=practice_context(body.text,context,page) if not paper else None
-                topic=page['stem'] if paper else context[-1]['question'] if context else ''
-                if exercise:
-                    topic=exercise['quiz']['stem']
-                hits.extend(knowledge.search(db,m,(body.text+' '+topic).strip()[:800],room,limit=3))
+                if paper:
+                    tasklog.step('仅使用当前作业题干')
+                    return []
+                if deck_id:
+                    tasklog.step('读取已发布课件当前页')
+                names=['search_textbook'] if exercise else coach_tools.decide(body.text,context,model,config)
+                tools.extend(names)
+                guard(room,m,db)
+                reads=[n for n in names if n!='search_textbook']
+                if reads:
+                    evidence.update(coach_tools.read(db,m,room,reads))
+                if 'search_textbook' in names:
+                    topic=exercise['quiz']['stem'] if exercise else context[-1]['question'] if context else ''
+                    hits.extend(knowledge.search(db,m,(body.text+' '+topic).strip()[:800],room,limit=3))
+                guard(room,m,db)
                 return hits
-            result=hint(body.text,page,ai.settings(db,m.org,agent),retrieve,
-                        allowed=allowed,skill=key,history=turns,redo=body.redo,summary=summary)
+            result=hint(body.text,page,config,retrieve,allowed=allowed,skill=key,history=turns,
+                        redo=body.redo,summary=summary,evidence=evidence,quiz_enabled='adaptive_quiz' in choices)
             guard(room,m,db)
+            active=available(room,m,db)
+            require(key in active and (not result.get('quiz') or 'adaptive_quiz' in active))
             if deck_id:
                 student_page(db,m,room,deck_id,body.revision,body.page)
             if paper:
                 homework(db,m,room,paper,index)
             if not result.get('blocked'):
+                tasklog.step('更新本人会话教学状态')
                 if body.redo:
                     turns.pop()
-                turns.append(dict(question=body.text,skill=key,reply=result['text'],
+                turns.append(dict(question=body.text,skill=key,reply=result['text'],tools=tools,
                                   follow_up=result.get('follow_up'),page=body.page+1 if deck_id else None,
                                   examples=result.get('examples',[]),quiz=result.get('quiz'),source=result['source'],
                                   practice_hint=result.get('practice_hint',False),stage=result.get('stage','引导')))
-            return dict(result,skill=name,materials=len(hits),conversation=pack_turns(scope,turns,summary))
+            return dict(result,skill=name,materials=len(hits),sources=[coach_tools.LABELS[n] for n in tools
+                        if (hits if n=='search_textbook' else evidence.get(n))],conversation=pack_turns(scope,turns,summary))
 
     coach_history.install(router,ME,DB,guard,require,prior_turns,pack_turns)
     coach_memory.install(router,ME,DB,guard,require,unpack_turns,pack_turns)
