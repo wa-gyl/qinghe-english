@@ -122,9 +122,13 @@ class ModelError(ValueError):
     """Only fixed, administrator-safe diagnostics may be used here."""
 
 
-def fail(reason):
+class OutputFormatError(ModelError):
+    """The provider returned a completion, but its content is not a JSON object."""
+
+
+def fail(reason,error=ModelError):
     tasklog.diagnose(reason)
-    raise ModelError(reason) from None
+    raise error(reason) from None
 
 
 def parse_reply(response):
@@ -142,15 +146,15 @@ def parse_reply(response):
     except (KeyError,IndexError,TypeError,AttributeError,json.JSONDecodeError,UnicodeError):
         fail('接口未返回 Chat Completions 的 choices[0].message.content，请检查地址和协议')
     if not isinstance(text,str) or not text.strip():
-        fail('模型未返回正文，请检查模型是否支持非流式 JSON 输出')
+        fail('模型未返回正文，请检查模型是否支持非流式 JSON 输出',OutputFormatError)
     text=text.strip().lstrip('\ufeff')
     fenced=re.fullmatch(r'```(?:json)?\s*(.*?)\s*```',text,re.I|re.S)
     try:
         data=json.loads(fenced[1] if fenced else text)
     except (ValueError,RecursionError):
-        fail('模型正文不是有效 JSON，请检查提示词或更换支持 JSON 的模型')
+        fail('模型正文不是有效 JSON，请检查提示词或更换支持 JSON 的模型',OutputFormatError)
     if not isinstance(data,dict) or not data:
-        fail('模型未返回非空 JSON 对象，请检查输出格式')
+        fail('模型未返回非空 JSON 对象，请检查输出格式',OutputFormatError)
     return data
 
 
@@ -208,7 +212,8 @@ def chat(system,content,*,vision=False,timeout=None,config=None):
         code=exc.response.status_code
         reason={400:'请求参数不兼容，请检查模型及 JSON 模式',401:'鉴权失败，请核对 API Key，勿添加 Bearer 前缀',
                 402:'账户余额不足，请检查服务商余额',403:'访问被拒绝，请检查模型权限及服务地区',
-                404:'接口或模型不存在，请核对完整地址和模型 ID',422:'请求参数无效，请检查模型和输入格式',
+                404:'接口或模型不存在，请核对完整地址和模型 ID',405:'此路径不接受 POST，请核对聊天接口地址和代理路由',
+                422:'请求参数无效，请检查模型和输入格式',
                 429:'请求过于频繁或额度受限，请检查限额后重试',500:'模型服务内部错误，请稍后重试',
                 502:'上游网关异常',503:'模型服务暂不可用或过载',504:'上游网关超时'}
         fail(f'HTTP {code} · '+reason.get(code,'模型接口返回异常状态，请核对服务商设置'))

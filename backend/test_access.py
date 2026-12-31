@@ -1350,6 +1350,11 @@ def test_chat_diagnostics(monkeypatch):
     monkeypatch.setattr(ai,'send',send)
     with pytest.raises(ai.ModelError,match='超时'):
         ai.chat('test','test',config=config)
+    def wrong_path(c,headers,body,timeout):
+        httpx.Response(405,request=httpx.Request('POST',c.endpoint)).raise_for_status()
+    monkeypatch.setattr(ai,'send',wrong_path)
+    with pytest.raises(ai.ModelError,match='405.*POST'):
+        ai.chat('test','test',config=config)
     for content,reason in [('', '正文'),('not-json','JSON'),('[]','对象')]:
         with pytest.raises(ai.ModelError,match=reason):
             ai.parse_reply(httpx.Response(200,json={'choices':[{'message':{'content':content}}]}))
@@ -1580,7 +1585,7 @@ def test_student_quiz_errors(db,monkeypatch):
     attempt=dict(text='我想试试：I take a bus to the zoo.',conversation=first['conversation'])
     feedback=dict(explanation='看一下 take 后面接的交通工具，试着换一种交通工具造句。')
     for replies,status in [([httpx.ReadTimeout('secret')],504),([feedback,httpx.ConnectError('secret')],502),
-                           ([dict(strategy='recall')]*2,502),([feedback,dict(safe=False)],502)]:
+                           ([dict(strategy='recall')]*2,502),([feedback,dict(safe=False)]*2,502)]:
         responses=replies
         r=s.post(path,json=attempt)
         assert r.status_code==status and set(r.json())=={'detail'} and 'secret' not in r.text
@@ -2142,7 +2147,7 @@ def test_teacher_restrictions(db):
     assert t.get(base).status_code==403 and t.get(base+'/papers').status_code==403
 
 
-def test_dialog_key_and_headers(tmp_path):
+def test_dialog_key_and_headers(tmp_path,db):
     import classroom
     path=tmp_path/'dialog'
     token=classroom.dialog_cipher(path).encrypt(b'lesson')
@@ -2152,3 +2157,55 @@ def test_dialog_key_and_headers(tmp_path):
     assert r.headers['Cache-Control']=='no-store'
     assert r.headers['X-Content-Type-Options']=='nosniff' and r.headers['Referrer-Policy']=='no-referrer'
     assert "frame-ancestors 'none'" in r.headers['Content-Security-Policy']
+
+
+def test_tutor_direct_answer_boundary(monkeypatch):
+    import classroom,ai
+    cfg=ai.Config('https://example.org','demo','','fixture',True,True)
+    reviews=[]
+    def approve(system,text,config):
+        reviews.append(text)
+        return dict(safe=True)
+    monkeypatch.setattr(classroom,'model',approve)
+    def check(text):
+        return classroom.reviewed_explanation(dict(explanation=text),'练习',cfg,[])
+    for text in ('先读完所有选项，找出支持你答案的线索。','Choose the correct answer.',
+                 'Pick a word and fill in the blank.','answer 既可以是名词，也可以是动词。','正确的是哪一句？'):
+        assert check(text)['text']==text
+    assert len(reviews)==5
+    for text in ('正确答案是 **Ｂ**','选第二项','选项 C 是正确的','The answer is night.',
+                 'Choose A.', 'Pick option B because it fits.', 'C is correct.', '请看 example.com'):
+        with pytest.raises(classroom.Rejected):
+            check(text)
+    assert len(reviews)==5
+
+
+def test_tutor_repair_and_rejection_log(db,monkeypatch):
+    import ai,httpx,json
+    s=client('student')
+    path='classes/'+s.get('me').json()['rooms'][0]['id']+'/decks/coach'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    prompts=[]
+    def send(c,headers,body,timeout):
+        prompts.append(body['messages'][0]['content'])
+        item=replies.pop(0)
+        return httpx.Response(200,json={'choices':[{'message':{'content':item if isinstance(item,str) else json.dumps(item)}}]})
+    monkeypatch.setattr(ai,'send',send)
+    good=dict(explanation='先观察时间词，再看选项。')
+    replies=['not-json',good,dict(safe=True)]
+    assert s.post(path,json=dict(text='怎样判断时态')).json()['text']==good['explanation']
+    assert not replies and '修正格式' in prompts[1]
+    quiz=dict(quiz=dict(stem='Choose the correct answer. I ___ a book.',options=['have','has','having']))
+    replies=[quiz,dict(safe=False,reason='accuracy'),quiz,dict(safe=True)]
+    assert s.post(path,json=dict(text='来一道练习')).json()['quiz']==quiz['quiz']
+    assert not replies and '知识点或题目不够准确' in prompts[-2]
+    replies=[dict(explanation='答案是 private-example'),good,dict(safe=False,reason='private-review')]
+    r=s.post(path,json=dict(text='怎样判断时态'))
+    assert r.status_code==502 and '独立复核未通过' in r.text and not replies
+    steps=query(db,"SELECT steps FROM ai_tasks WHERE kind='tutor' AND status='failed'").one().steps
+    reasons=[x['diagnosis'] for x in steps if x.get('diagnosis')]
+    assert len(reasons)==2 and '第1次' in reasons[0] and '第2次' in reasons[1]
+    assert 'private-' not in str(steps)+r.text
+    replies=[quiz,dict(safe=False,reason='accuracy')]*2
+    r=s.post(path,json=dict(text='来一道练习'))
+    assert r.status_code==502 and '题目不够准确' in r.text and not replies
