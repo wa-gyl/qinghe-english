@@ -39,6 +39,8 @@ def checkpoint(summary,turns):
     state=dict(question='接着上次学',skill=last['skill'],page=None,source=last['source'],
                stage=last.get('stage','讲解'),reply=last['reply'][:300],
                follow_up=last.get('follow_up'),examples=last.get('examples',[])[:1])
+    if last.get('teaching'):
+        state['teaching']=last['teaching']
     for turn in reversed(turns):
         if turn.get('practice_hint'):
             continue

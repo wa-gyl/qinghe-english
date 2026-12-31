@@ -1695,7 +1695,7 @@ def test_cross_session_learning(db,monkeypatch,tmp_path):
         if '你负责出一道' in system:
             return dict(quiz=quiz)
         if 'practice' in inputs[-1]:
-            return dict(explanation='先想一想出行方式。' if not inputs[-1]['practice']['attempt'] else '看看 by 后面接的是什么类型的词。')
+            return dict(retry=False,explanation='先想一想出行方式。' if not inputs[-1]['practice']['attempt'] else '看看 by 后面接的是什么类型的词。')
         return dict(explanation='交通工具的英文搭配')
     monkeypatch.setattr(classroom,'model',mock)
     first=s.post(base,json=dict(text='如何记单词 private-text')).json()
@@ -1723,6 +1723,7 @@ def test_cross_session_learning(db,monkeypatch,tmp_path):
     assert restored['turn']['quiz']==quiz and 'private-text' not in str(restored)
     answer=s.post(base,json=dict(text='A',conversation=restored['conversation'])).json()
     assert answer['stage']=='练习反馈' and inputs[-1]['practice']['attempt']=='train'
+    assert json.loads(classroom.dialogs.decrypt(answer['conversation'].encode()))['turns'][-1]['teaching']['streak']==0
     assert inputs[-1]['learning_summary'][0]['note']=='交通工具的英文搭配'
     assert 'private-text' not in str(inputs[-1])
     body=dict(conversation=answer['conversation'],revision=rev)
@@ -1967,3 +1968,92 @@ def test_coach_tool_isolation(db,monkeypatch,tmp_path):
         return dict(tools=['get_current_lesson'])
     monkeypatch.setattr(classroom,'model',revoke)
     assert s.post(path,json=dict(text='我今天该学什么')).status_code==403
+
+
+def test_teaching_strategies():
+    import pedagogy,classroom,coach_memory
+    history=[]
+    def step(question,page=None,skill='grammar_tutor'):
+        teaching=pedagogy.decide(question,skill,history,page,None,False)
+        history.append(dict(question=question,skill=skill,teaching=teaching,page=(page or {}).get('number'),
+                            source='小禾 AI 讲解',reply='example'))
+        return teaching
+    assert step('什么时候用过去时？')['method']=='最小对比'
+    steps=[step('我还是没听懂') for _ in range(3)]
+    assert all(t['level']==0 for t in steps) and len({t['method'] for t in steps})==3
+    check=step('我懂了')
+    assert check['method']=='复述检验' and check['level']==0
+    assert step('换个话题，语法怎么学？')['level']==1
+    assert step('太简单了')['level']==2
+    assert step('继续',dict(number=2))['level']==1
+    assert step('太难了',dict(number=2))['level']==0
+    assert step('继续',dict(number=2),'reading_tutor')['level']==1
+    state=step('来一道练习')
+    pedagogy.record(state,False)
+    pedagogy.record(state,False,assisted=True)
+    assert state['streak']==0 and state['level']==1
+    assert coach_memory.checkpoint([],history)['state']['teaching']==state
+    assert classroom.repeated(dict(explanation='想想这个例子',examples=[dict(en='We **ran** home.')]),
+                              [],[dict(note='旧的内容',example='We ran home!')])
+    assert classroom.repeated(dict(explanation='换个讲法：昨天已经发生的动作通常需要使用过去式表达。再来尝试造一个句子。'),
+                              [dict(reply='昨天已经发生的动作通常需要使用过去式表达。')])
+
+
+def test_adaptive_dialog(db,monkeypatch):
+    import ai,classroom,json
+    s=client('student')
+    me=s.get('me')
+    room=me.json()['rooms'][0]['id']
+    path=f'classes/{room}/decks/coach'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    prompts=[]
+    replies=iter([dict(quiz=dict(stem='She ___ to school.',options=['go','goes','going'])),
+                  dict(explanation='注意主语表示的人数。',retry=False),
+                  dict(quiz=dict(stem='Tom ___ tennis.',options=['plays','play','playing'])),
+                  dict(explanation='可以换一个人物试试看。',retry=False),
+                  dict(quiz=dict(stem='Every morning the bird ___ outside.',options=['sing','sings','singing'])),
+                  dict(explanation='先读一读句首表示时间的词。'),
+                  dict(explanation='把这只小鸟想象成一个人。',retry=False)])
+    def model(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        prompts.append((system,json.loads(text)))
+        return next(replies)
+    monkeypatch.setattr(classroom,'model',model)
+    token=''
+    def ask(q):
+        nonlocal token
+        r=s.post(path,json=dict(text=q,conversation=token))
+        assert r.is_success,r.text
+        token=r.json()['conversation']
+        assert 'teaching' not in r.json()
+        return r.json()
+    ask('来一道练习')
+    ask('B')
+    ask('再来一道')
+    assert '【本轮教法】巩固' in prompts[-1][0]
+    ask('A')
+    ask('再来一道')
+    assert '【本轮教法】迁移' in prompts[-1][0]
+    assert ask('我还是没听懂')['practice_hint']
+    assert '【本轮教法】巩固' in prompts[-1][0]
+    assert ask('B')['stage']=='练习反馈'
+    assert prompts[-1][1]['practice']['attempt']=='sings'
+    assert s.post(path,json=dict(text='继续',teaching=dict(level=2))).status_code==422
+
+
+def test_repeated_reply_changes_method(monkeypatch):
+    import classroom,ai
+    cfg=ai.Config('https://example.org','demo','','fixture',True,True)
+    history=[dict(skill='grammar_tutor',question='时态怎么学',reply='找时间词。',follow_up='能举一个例子吗？')]
+    prompts=[]
+    def model(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        prompts.append(system)
+        return dict(explanation='找时间词。' if len(prompts)==1 else '想象在晚饭时说起昨天的事。',assessment='confused')
+    monkeypatch.setattr(classroom,'model',model)
+    decision={}
+    r=classroom.hint('I go yesterday.',None,cfg,history=history,skill='grammar_tutor',decision=decision)
+    assert '最小对比' in prompts[0] and '情境教学' in prompts[1]
+    assert decision['level']==0 and 'assessment' not in r

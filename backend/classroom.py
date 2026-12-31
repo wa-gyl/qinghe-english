@@ -18,6 +18,7 @@ import ai
 import knowledge
 import teaching
 import tutor_prompt
+import pedagogy
 import speech
 import olefile
 from cryptography.fernet import Fernet, InvalidToken
@@ -231,7 +232,8 @@ def practice_context(question,history,page):
         if not quiz:
             break
         text=question.strip()
-        if text.rstrip('。？！!?') in ('给我提示','再给点提示','给点提示','提示一下','我不会','不会做'):
+        request=text.rstrip('。？！!?')
+        if pedagogy.difficulty_request(request) or request in ('给我提示','再给点提示','给点提示','提示一下','我不会','不会做','换个方式讲','换个讲法'):
             return dict(quiz=quiz,attempt=None)
         choice=re.fullmatch(r'(?:我选|选)?\s*([ABC])[。.]?',text,re.I)
         if choice:
@@ -244,12 +246,14 @@ def practice_context(question,history,page):
 
 
 def teaching_move(question,history):
-    if re.search(r'太简单|太容易|难一点|难点的|加大难度|too easy|harder',question,re.I):
+    if pedagogy.HARDER.search(question):
         return '提升难度：保留原知识点，增加一个判断条件或换到更真实的语境'
+    if pedagogy.UNDERSTOOD.fullmatch(question.strip(' 。！!')):
+        return '请学生独立解释或造句，确认能否迁移，不直接宣称掌握'
     if history and question==history[-1].get('question'):
         return '重新讲解：换一个切入点和例子，不重复上一次回答'
-    if re.search('不懂|没[听看]?懂|不明白|简单|换个|换一种|换种|换个方式|再讲|another example|simpler',question,re.I):
-        return '换一种解释：换生活场景和例句，拆成更小的一步，不重复原追问'
+    if pedagogy.STUCK.search(question) or re.search('换个|换一种|换种|再讲|another example',question,re.I):
+        return '换一种解释：按本轮教法改变角度，拆成更小的一步，不重复原追问'
     if re.search('下一步|继续|接下来|go on|what.next',question,re.I):
         return '向前一步：承接已讲内容，补充新规则、例外或一次迁移练习，不要重新开始'
     if re.search('怎么练|如何练|练习方法',question):
@@ -269,19 +273,25 @@ def repeated(obj,history,summary=()):
     clean=normalized_lesson
     if obj['explanation'].strip() in HINTS.values():
         return True
+    examples=obj.get('examples')
+    english=[clean(x['en']) for x in examples if isinstance(x,dict) and isinstance(x.get('en'),str)] if isinstance(examples,list) else []
+    if len(set(english))!=len(english):
+        return True
     for entry in summary:
+        if entry.get('example') and clean(entry['example']) in english:
+            return True
         if clean(obj['explanation'])==clean(entry['note']):
             return True
+    new=clean(obj['explanation'])
     for turn in history[-6:]:
-        old=turn.get('reply','')
-        if old and SequenceMatcher(None,clean(old),clean(obj['explanation'])).ratio()>=.83:
+        old=clean(turn.get('reply',''))
+        if old and ((len(old)>=18 and old in new) or SequenceMatcher(None,old,new).ratio()>=.83):
             return True
         quiz=obj.get('quiz')
         if isinstance(quiz,dict) and isinstance(quiz.get('stem'),str) and turn.get('quiz') and clean(quiz['stem'])==clean(turn['quiz']['stem']):
             return True
-        for item in obj.get('examples') or [] if isinstance(obj.get('examples'),list) else []:
-            if isinstance(item,dict) and isinstance(item.get('en'),str) and any(clean(item['en'])==clean(x['en']) for x in turn.get('examples',[])):
-                return True
+        if any(clean(x['en']) in english for x in turn.get('examples',[])):
+            return True
     return False
 
 
@@ -343,6 +353,8 @@ def route_skill(question,selected,history,homework=False,page=None):
     if selected:
         return selected
     previous=history[-1]['skill'] if history else 'lesson_tutor'
+    if history and pedagogy.difficulty_request(question):
+        return previous
     if history and re.fullmatch(r'来一道练习|再来一道|给我提示|再讲一遍|换个方式讲|换个例子|下一步呢|继续|没听懂|再说一次|再简单点|another example|why|go on',
                                 question.strip().rstrip('。？！.!?'),re.I):
         return previous
@@ -359,15 +371,17 @@ def route_skill(question,selected,history,homework=False,page=None):
                  if re.search(pattern,question,re.I)),previous)
 
 
-def make_quiz(question,skill,payload,config,history):
+def make_quiz(question,skill,payload,config,history,state):
     tasklog.step('生成原创三选一练习',teaching.basics[skill][1])
-    system=tutor_prompt.compose(payload,teaching.basics[skill][1],tutor_prompt.QUIZ)
+    system=tutor_prompt.compose(payload,teaching.basics[skill][1],tutor_prompt.QUIZ,state)
     normalize=normalized_lesson
     used={normalize(t['quiz']['stem']) for t in history if t.get('quiz')}
     used.update(normalize(item['note']) for item in payload.get('learning_summary',[]) if item['stage']=='等待作答')
     for attempt in range(2):
         if attempt:
             tasklog.step('题目缺失、重复或复核未通过，重新出题')
+            pedagogy.rotate(state,history)
+            system=tutor_prompt.compose(payload,teaching.basics[skill][1],tutor_prompt.QUIZ,state)
             system+=' 请换一个新场景，只返回完整的 quiz 对象，不能只返回 strategy。'
         obj=model(system,json.dumps(payload,ensure_ascii=False),config)
         if not obj:
@@ -383,7 +397,7 @@ def make_quiz(question,skill,payload,config,history):
     raise HTTPException(502,'本次未能生成有效练习，请重试。')
 
 
-def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,skill=None,history=(),redo=False,summary=(),evidence=None,quiz_enabled=True):
+def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,skill=None,history=(),redo=False,summary=(),evidence=None,quiz_enabled=True,decision=None):
     compact = re.sub(r'[\s\u200b-\u200f\ufeff._-]+', '', unicodedata.normalize('NFKC', question))
     context=history[:-1] if redo else history
     exercise=practice_context(question,context,page) if skill and skill not in ('homework_guide','mistake_review') else None
@@ -422,10 +436,17 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
                       if agent in ('tutor','speaking') and code!=skill
                       and (explain or new_quiz or code in teaching.student_skills)}
             config=replace(config,interactive=True,skills=tuple(x for x in config.skills if x not in inactive))
+        state=decision if decision is not None else {}
+        if explain or new_quiz:
+            state.update(pedagogy.decide(question,skill,context,page,exercise,new_quiz,redo))
         if new_quiz:
             if not quiz_enabled:
                 raise HTTPException(403,'自主检测暂未开放')
-            return dict(make_quiz(question,skill,payload,config,history),stage='等待作答')
+            return dict(make_quiz(question,skill,payload,config,history,state),stage='等待作答')
+        open_response=(context and context[-1].get('follow_up') and not exercise and not redo
+                       and context[-1].get('skill')==skill and context[-1].get('page')==(page or {}).get('number')
+                       and not pedagogy.UNDERSTOOD.fullmatch(question.strip(' 。！!'))
+                       and not pedagogy.STUCK.search(question) and not pedagogy.FOLLOW.search(question))
         if exercise:
             payload['practice']=exercise
             tasklog.step('分析练习作答' if exercise['attempt'] else '保留原题并分步提示')
@@ -435,24 +456,29 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
             if context and context[-1].get('stage') and re.fullmatch(r'继续|接着学|下一步呢？?',question):
                 move+='。按 history 最后一轮阶段衔接：等待作答时给新线索，反馈后迁移，讲解后独立尝试。'
             task='【本轮目标】'+move+'\n'+tutor_prompt.EXPLAIN
+            if open_response:
+                task+=' 仅当学生实际回应上轮追问时，可附 assessment 字段：能独立解释或正确运用为 independent，存在具体误解为 confused。换话题、自述听懂、猜测或证据不足时省略。'
             if taught:
                 task+=' citation 为实际使用的 taught 资料编号，从一开始，无则省略。'
         else:
             task='结合题干和已给提示，选择尚未尝试的安全步骤。只返回 JSON 字段 strategy，可选值：'+','.join(strategies)
-        system=tutor_prompt.compose(payload,teaching.basics[skill][1] if skill else '安全引导',task)
+        method=teaching.basics[skill][1] if skill else '安全引导'
         if skill:
             tasklog.step('生成双语讲解' if explain else '选择安全提示',teaching.basics[skill][1])
-        def generate(instructions):
+        def generate(extra=''):
+            instructions=tutor_prompt.compose(payload,method,task+extra,state)
             result=model(instructions,json.dumps(payload,ensure_ascii=False),config)
             if exercise and result:
                 return {k:result.get(k) for k in ('explanation','follow_up','retry')}
             return result
 
-        obj=generate(system)
+        obj=generate()
         if explain:
             if obj and (not obj.get('explanation') or repeated(obj,history,summary)):
                 tasklog.step('讲解缺失或重复，重新请求具体反馈')
-                obj=generate(system+' 请换个角度回答，不重复之前的内容。必须返回非空 explanation。')
+                pedagogy.rotate(state,history)
+                tasklog.step('切换教学方法',state['method'])
+                obj=generate(' 请按新教法更换切入点、例句和追问，不重复之前的内容。必须返回非空 explanation。')
             if not obj.get('explanation') or repeated(obj,history,summary):
                 tasklog.diagnose('讲解与近期内容重复' if obj.get('explanation') else '模型未提供讲解正文')
                 raise HTTPException(502,'小禾没有生成有效讲解，请重试。')
@@ -464,6 +490,11 @@ def hint(question,page,config=None,retrieve=None,speaking=False,allowed=None,ski
                 answer['stage']=('练习反馈' if exercise and exercise['attempt'] else
                                  '分步提示' if exercise else '等待作答' if answer.get('quiz') else
                                  '等待回应' if answer.get('follow_up') else '讲解')
+                if exercise and exercise['attempt']:
+                    assisted=context[-1].get('practice_hint') or context[-1].get('stage') in ('分步提示','练习反馈')
+                    pedagogy.record(state,obj.get('retry'),assisted)
+                elif open_response and obj.get('assessment') in ('independent','confused'):
+                    pedagogy.record(state,obj['assessment']=='confused')
                 if exercise and (not exercise['attempt'] or retry):
                     answer['practice_hint']=True
                 index=obj.get('citation')
@@ -709,7 +740,8 @@ def routes(ME,DB,manage,require,audit):
                     hits.extend(knowledge.search(db,m,(body.text+' '+topic).strip()[:800],room,limit=3))
                 guard(room,m,db)
                 return hits
-            result=hint(body.text,page,config,retrieve,allowed=allowed,skill=key,history=turns,
+            decision={}
+            result=hint(body.text,page,config,retrieve,decision=decision,allowed=allowed,skill=key,history=turns,
                         redo=body.redo,summary=summary,evidence=evidence,quiz_enabled='adaptive_quiz' in choices)
             guard(room,m,db)
             active=available(room,m,db)
@@ -722,7 +754,7 @@ def routes(ME,DB,manage,require,audit):
                 tasklog.step('更新本人会话教学状态')
                 if body.redo:
                     turns.pop()
-                turns.append(dict(question=body.text,skill=key,reply=result['text'],tools=tools,
+                turns.append(dict(question=body.text,skill=key,reply=result['text'],tools=tools,teaching=decision,
                                   follow_up=result.get('follow_up'),page=body.page+1 if deck_id else None,
                                   examples=result.get('examples',[]),quiz=result.get('quiz'),source=result['source'],
                                   practice_hint=result.get('practice_hint',False),stage=result.get('stage','引导')))
