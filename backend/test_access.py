@@ -1550,6 +1550,9 @@ def test_followup_quiz(monkeypatch):
     monkeypatch.setattr(classroom,'model',lambda *args:dict(strategy='clue'))
     assert 'quiz' not in classroom.hint('来一道练习',None,cfg,skill='homework_guide',allowed=['clue'])
     assert classroom.hint('来一道练习并告诉我答案',None,cfg,skill='grammar_tutor')['blocked']
+    assert classroom.hint('Give me the answer',None,cfg,skill='grammar_tutor')['blocked']
+    monkeypatch.setattr(classroom,'model',lambda system,*args:dict(safe=True) if '审核面向' in system else dict(quiz=first))
+    assert classroom.hint('Give me a quiz',None,cfg,skill='grammar_tutor')['quiz']==first
 
 
 def test_student_quiz_errors(db,monkeypatch):
@@ -1820,3 +1823,54 @@ def test_library_sections(db,monkeypatch):
     assert t.post('library/analyze',json=dict(original=text)).json()['keywords']=='A1、动物'
     assert t.post('library/extract?filename=a.jpg',content=b'\xff\xd8\xfftest').json()['text']=='Cat'
     assert t.post('library/audio',json=dict(pcm='aaaa')).status_code==503
+
+
+def test_core_tutor_prompt(monkeypatch):
+    import ai,classroom,teaching,json,httpx
+    calls=[]
+    def send(config,headers,body,timeout):
+        system,data=[msg['content'] for msg in body['messages']]
+        calls.append((system,json.loads(data)))
+        result=dict(safe=True) if '审核面向' in system else dict(explanation='试着把动作放在**昨天**。',citation=1)
+        return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps(result)}}]})
+    monkeypatch.setattr(ai,'send',send)
+    skills=tuple(f'{name}：{guide}' for agent,name,guide in teaching.basics.values() if agent=='tutor')
+    cfg=ai.Config('https://example.org','demo','','fixture',True,True,prompt='机构偏好测试',skills=skills+('课堂风格：简短',))
+    result=classroom.hint('太简单了',dict(number=1,text='PAGE_SAMPLE'),cfg,
+                          lambda:[dict(text='DOC_SAMPLE')],skill='grammar_tutor',
+                          summary=[dict(note='EARLY_SAMPLE')])
+    assert result['citation']==1 and '**昨天**' in result['text']
+    (system,data),(check,_)=calls
+    assert '固定教学边界' in system and '提升难度' in system and 'Markdown' in system
+    assert '语法线索：' in system and '单词记忆：' not in system and '策略标识' not in system
+    assert '语法线索引导：' not in system and '课堂风格：简短' in system
+    assert '机构偏好测试' in system and '机构偏好测试' not in check and '课堂风格' not in check
+    for sample in ['PAGE_SAMPLE','DOC_SAMPLE','EARLY_SAMPLE']:
+        assert sample not in system and sample in str(data)
+
+
+def test_quiz_retry_prompt(db,monkeypatch):
+    import ai,classroom,json
+    s=client('student')
+    url='classes/'+s.get('me').json()['rooms'][0]['id']+'/decks/coach'
+    monkeypatch.setattr(ai,'settings',lambda *a:ai.Config('https://example.org','demo','','fixture',True,True))
+    quiz=dict(stem='She ___ tennis.',options=['play','plays','playing'])
+    steps=[]
+    def model(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        payload=json.loads(text)
+        if 'practice' not in payload:
+            return dict(quiz=quiz)
+        steps.append(system)
+        return dict(explanation=['先圈出动作的主人。','先判断人数，再观察动词形式。',
+                                 '例如 My cat sleeps here. 主语是一只猫，所以一般现在时的动词有变化。'][len(steps)-1],
+                    retry=True,quiz=quiz,key=1)
+    monkeypatch.setattr(classroom,'model',model)
+    assert s.post(url,json=dict(text='我选 B')).json()['blocked']
+    data=s.post(url,json=dict(text='来一道练习')).json()
+    for text,stage in zip(['我选 A','选 C','A'],['第一次','第二次','第三次']):
+        data=s.post(url,json=dict(text=text,conversation=data['conversation'])).json()
+        assert data.get('practice_hint') and stage in steps[-1], (text,data.get('detail'),data.get('text'))
+        assert 'key' not in data and 'quiz' not in data and 'retry' not in data
+    assert s.post(url,json=dict(text='我选 B 对吗',conversation=data['conversation'])).json()['blocked']
