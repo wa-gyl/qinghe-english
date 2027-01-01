@@ -3,7 +3,7 @@ import CourseSkills,{type Option} from './CourseSkills.vue'
 import {ref,watch,computed} from 'vue'
 import {Library,NotebookPen} from 'lucide-vue-next'
 const specialties=ref<string[]>([])
-const props=defineProps<{options:Option[],room:string,admin:boolean,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
+const props=defineProps<{publish:boolean,options:Option[],room:string,admin:boolean,epoch:number,api:(url:string,body?:object,method?:string)=>Promise<any>}>()
 type Grant={shared:boolean,student_safe:boolean,readers:string[]}
 type Resource=Grant&{room:string|null,preview:number,lesson:string|null,keywords:string,id:string,title:string,mine:boolean,chunks:number,vectors:number}
 type Catalog={rooms:{id:string,name:string}[],resources:Resource[],teachers:{id:string,name:string}[],lessons:{rooms:string[],id:string,book:string,unit:string,title:string}[],embedding:boolean,pgvector:boolean,rerank:boolean}
@@ -138,7 +138,7 @@ defineExpose({prepare})
  <aside v-if="busy||notice" role="status" :class="{error:failed}">{{busy?'处理中…':notice}}</aside>
  <details ref="planning" open v-if="room">
   <summary><NotebookPen/> {{admin?'班级教学分析':'AI 备课与教学分析'}}</summary>
-  <fieldset :disabled="busy">
+  <fieldset :disabled="busy||(!admin&&!publish)">
    <select v-if="!admin" aria-label="任务类型" v-model="agent" @change="plan=undefined;specialties=[]"><option value="lesson">教案与 PPT</option><option value="manage">班级教学分析</option></select>
    <CourseSkills v-if="agent==='lesson'" :options="options" v-model="specialties"/>
    <textarea v-model.trim="topic" maxlength="600" rows="3" placeholder="输入教学目标，例如用一般过去时设计一节 45 分钟的课，包含小组活动"/>

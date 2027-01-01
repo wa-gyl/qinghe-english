@@ -25,6 +25,7 @@ const inbox=ref<InstanceType<typeof Messages>>()
 const office=ref<InstanceType<typeof Office>>()
 const report=ref<InstanceType<typeof Insights>>()
 const current=computed(()=>me.value?.rooms.find(x=>x.id===room.value))
+const canPublish=computed(()=>current.value?.permissions?.includes('publish'))
 const page=ref('home')
 const classroom=computed(()=>page.value==='lesson')
 const links=computed(()=>{
@@ -208,13 +209,14 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <AiStatus v-show="page==='ai'" v-if="admin" :api="api"/>
 <Classroom :recommendation="me.role==='student'?report?.data?.review.find(t=>t.ready)?.name:undefined" :student-name="me.name" @home="visit('home')" :initial="deckId" ref="lesson" v-if="classroom&&room" :key="me.id+room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
-<div class="shortcuts" v-if="page==='ai'&&!admin&&current?.permissions?.includes('publish')">
-<button @click="studio?.prepare()"><BookOpen/>智能备课</button>
-<button @click="author('generate')"><Sparkles/>智能出题</button>
-<button @click="author('import')"><NotebookPen/>试卷解析</button>
-<button @click="visit('insight')"><ChartNoAxesCombined/>学情分析</button></div>
+<div class="shortcuts" v-if="page==='ai'&&!admin">
+<button :disabled="!canPublish" @click="studio?.prepare()"><BookOpen/>智能备课</button>
+<button :disabled="!canPublish" @click="author('generate')"><Sparkles/>智能出题</button>
+<button :disabled="!canPublish" @click="author('import')"><NotebookPen/>试卷解析</button>
+<button :disabled="!canPublish&&!current?.permissions?.includes('grade')" @click="visit('insight')"><ChartNoAxesCombined/>学情分析</button>
+<small v-if="!canPublish">当前班级未开放发布权限，请联系管理员</small></div>
 
-<Studio ref="studio" v-show="page==='ai'" :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
+<Studio :publish="!!canPublish" ref="studio" v-show="page==='ai'" :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
 <Messages v-show="page==='inbox'" ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
 <Papers v-show="page==='papers'" :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <Grading :schedule="me.role==='student'?report?.data?.review:undefined" @practiced="report?.refreshPractice()" v-show="page==='grading'" ref="grading" :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="me.id+room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>

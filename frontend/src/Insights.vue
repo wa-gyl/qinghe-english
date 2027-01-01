@@ -12,7 +12,7 @@ const base='classes/'+props.room+'/insights'
 const teacher=props.role==='teacher'
 const students=computed(()=>props.members.filter(x=>x.role==='student'))
 const target=ref(''),days=ref(props.role==='parent'?7:28),data=ref<Report>(),msg=ref(''),busy=ref(false)
-type Plan={source:string,text:string,steps?:[string,string][],days?:number,skill?:string}
+type Plan={degraded:boolean,reason:string,source:string,text:string,steps?:[string,string][],days?:number,skill?:string}
 const suggestion=ref<Plan>(),planning=ref(false)
 const planName=computed(()=>teacher?(target.value?'个人辅导':'班级讲评'):'家庭陪练')
 const catalog=ref<Catalog>(),name=ref(''),skill=ref('语法'),paper=ref(''),position=ref(0),selected=ref<string[]>([])
@@ -91,6 +91,23 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 </select>
 <select aria-label="统计周期" v-model="days" @change="run(load)"><option v-for="n in [7,28,90,0]" :value="n">{{n?'近 '+n+' 天':'全部时间'}}</option></select>
 </div>
+<section v-if="teacher||role==='parent'" class="coachPlan" :class="{family:!teacher}" :aria-busy="planning">
+ <div class="flex"><b><Sparkles :size="19"/> 小禾 AI · {{planName}}</b>
+ <button @click="run(plan)">{{planning?'正在分析…':suggestion?'更新计划':'生成'+planName+'计划'}}</button></div>
+ <div aria-live="polite">
+ <template v-if="suggestion">
+  <p role="status" class="statWarning" v-if="suggestion.degraded||suggestion.source.includes('统计建议')">本次未使用 AI（{{suggestion.reason||'模型不可用'}}），以下为系统统计建议。启用 AI 请联系管理员。</p>
+  <small>{{suggestion.source}} · {{data?.period||'近 28 天'}}</small>
+  <p>{{suggestion.text}}</p>
+  <div class="planSteps" v-if="suggestion.steps">
+   <article v-for="([label,action],i) in suggestion.steps" :key="label">
+    <strong>{{i+1}}　{{label}}</strong><p>{{action}}</p>
+   </article>
+  </div>
+ </template>
+ <p v-else>{{teacher?'结合当前报告，安排示范、巩固和复测。':'今晚用 5 分钟，陪孩子练一项英语能力。'}}</p>
+ </div>
+</section>
 <template v-if="data">
 <p>{{data.room}} · {{data.name}}　{{data.scope}}</p>
 <div class="tiles">
@@ -116,22 +133,6 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
  <p v-else>{{data.errors?'先看失分题，暂不判定为薄弱点。':'本周期暂无已统计的失分题。'}}</p>
  <small v-if="data.untagged">{{data.untagged}} 次失分尚未标注。{{teacher?'请在下方标注知识点后再分析。':'等待老师标注知识点后再分析。'}}</small>
 </div>
-<section v-if="teacher||role==='parent'" class="coachPlan" :class="{family:!teacher}" :aria-busy="planning">
- <div class="flex"><b><Sparkles :size="19"/> 小禾 AI · {{planName}}</b>
- <button @click="run(plan)">{{planning?'正在分析…':suggestion?'更新计划':'生成'+planName+'计划'}}</button></div>
- <div aria-live="polite">
- <template v-if="suggestion">
-  <small>{{suggestion.source}} · {{data.period}}</small>
-  <p>{{suggestion.text}}</p>
-  <div class="planSteps" v-if="suggestion.steps">
-   <article v-for="([label,action],i) in suggestion.steps" :key="label">
-    <strong>{{i+1}}　{{label}}</strong><p>{{action}}</p>
-   </article>
-  </div>
- </template>
- <p v-else>{{teacher?'结合当前报告，安排示范、巩固和复测。':'今晚用 5 分钟，陪孩子练一项英语能力。'}}</p>
- </div>
-</section>
 <h4>知识点掌握度</h4>
 <p>按正式成绩得分率统计。少于 5 次暂不判断，低于 70% 重点复习，达到 85% 视为掌握良好。</p>
 <p v-if="!data.topics.length">还没有带知识点标签的有效成绩。</p>
@@ -199,6 +200,7 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 .coachPlan b{display:flex;align-items:center;gap:7px;color:var(--ink)}
 .coachPlan button{background:var(--ink);color:white;min-height:44px;border-radius:12px;padding:8px 14px}
 .coachPlan p{margin:6px 0;line-height:1.65}
+.statWarning{padding:12px;background:#fff3cd;color:#774904;border-radius:10px}
 .planSteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:10px;margin-top:12px}
 .planSteps article{background:white;border-radius:12px;padding:14px}
 .planSteps strong{color:var(--ink)}

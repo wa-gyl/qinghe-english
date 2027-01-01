@@ -1,4 +1,5 @@
 import tasklog
+from fastapi import HTTPException
 import ipaddress
 import json
 import math
@@ -78,6 +79,12 @@ def settings(db=None,org=None,agent='default'):
     except (InvalidToken,OSError,ValueError):
         key=''
     return Config(row.endpoint,row.model,row.vision,key,enabled and row.enabled,tutor,True,prompt,skills)
+
+
+def unavailable(status=503):
+    message=('该助手未启用或尚未配置，请联系机构管理员在「AI 管理中心」启用并配置' if status==503 else
+             '模型调用失败或结果无效，请重试。若仍失败，请联系机构管理员在「AI 管理中心」检查配置')
+    return HTTPException(status,message)
 
 
 def configured(config=None):

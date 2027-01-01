@@ -330,7 +330,8 @@ def ai_test(agent:str="default",m=ME,db=DB):
 
 def manage(db,m,room,permission='publish'):
     r=next((x for x in rooms(m,db) if x.id==room),None)
-    require(r and (m.role=='admin' or (m.role=='teacher' and permission in r.permissions)))
+    choices=(permission,) if isinstance(permission,str) else permission
+    require(r and (m.role=='admin' or (m.role=='teacher' and any(key in r.permissions for key in choices))))
 
 def audit(db,m,action,target):
     query(db,'INSERT INTO audit(actor,action,target) VALUES(:m,:a,:t)',m=m.id,a=action,t=str(target))

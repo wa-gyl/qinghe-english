@@ -366,6 +366,7 @@ def test_plan_filter(monkeypatch):
     report={'tip':'fallback','skills':[dict(skill='阅读',n=8,rate=50)],'name':'private-name'}
     monkeypatch.delenv('AI_KEY',raising=False)
     assert '阅读得分率 50%' in advice(report)['text']
+    assert advice(report)['degraded'] and '模型未启用' in advice(report)['reason']
     for k in ('AI_KEY','AI_MODEL','AI_CHAT_URL'):
         monkeypatch.setenv(k,'https://example.invalid')
     def mock(url,**kwargs):
@@ -377,6 +378,7 @@ def test_plan_filter(monkeypatch):
     assert 'answer' not in text and '4 天' in text
     parent=advice(report,audience='parent')
     assert parent['days']==4 and '今晚' in parent['steps'][0][0]
+    assert not parent['degraded'] and not parent['reason']
     assert 'answer' not in str(parent) and 'private-name' not in str(parent)
 
 

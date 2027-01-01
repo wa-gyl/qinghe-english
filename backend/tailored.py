@@ -38,11 +38,11 @@ class Draft(BaseModel):
 def model(db,m,agent,prompt,data):
     config=ai.settings(db,m.org,agent)
     if not ai.configured(config):
-        raise HTTPException(503,'请在 AI 中心启用并配置'+ai.agents[agent][0])
+        raise ai.unavailable() from None
     try:
         return ai.chat(prompt,json.dumps(data,ensure_ascii=False),config=config)
     except ValueError:
-        raise HTTPException(502,'模型暂不可用，请稍后重试')
+        raise ai.unavailable(502) from None
 
 
 def recognize(db,m,room,paper,require,Topic,skills):

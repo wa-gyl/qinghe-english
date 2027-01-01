@@ -103,7 +103,7 @@ def advice(report,config=None,audience='student'):
               if s['n']>=5 and s['rate']<85]
     if not evidence:
         tasklog.fallback('无符合条件的训练项')
-        return dict(source='统计建议',text=report['tip'])
+        return dict(source='统计建议',text=report['tip'],degraded=True,reason='暂无符合条件的训练项' if ai.configured(config) else '模型未启用或未配置')
     focus=min(evidence,key=lambda item:(item['rate'],-item['samples']))
     teacher=audience in ('class','teacher')
     label={'class':'班级讲评','teacher':'个人辅导','parent':'家庭陪练','student':'自主练习'}[audience]
@@ -122,7 +122,7 @@ def advice(report,config=None,audience='student'):
         return dict(source=source,text=basis,steps=steps,skill=skill,days=days)
     if not ai.configured(config):
         tasklog.fallback('模型未启用')
-        return plan(focus,3,'统计建议')
+        return dict(plan(focus,3,'统计建议'),degraded=True,reason='模型未启用或未配置')
     try:
         choice=ai.chat(f'场景为{label}。根据样本量和得分率选择一项优先训练的英语能力。仅返回 JSON，skill 为输入中一项能力，days 为 3 至 7 的整数。',
                        json.dumps(evidence,ensure_ascii=False),config=config)
@@ -130,10 +130,10 @@ def advice(report,config=None,audience='student'):
         days=choice['days']
         if type(days)!=int or not 3<=days<=7:
             raise ValueError()
-        return plan(chosen,days,'AI 选定练习计划')
+        return dict(plan(chosen,days,'AI 选定练习计划'),degraded=False,reason='')
     except (KeyError,TypeError,ValueError,StopIteration):
         tasklog.fallback('未获得有效练习计划')
-        return plan(focus,3,'模型不可用 · 统计建议')
+        return dict(plan(focus,3,'模型不可用 · 统计建议'),degraded=True,reason='模型调用失败或输出无效')
 
 
 def workbook(rows):
@@ -332,11 +332,14 @@ def routes(ME,DB,manage,require,audit):
 
     @router.get('')
     def report(room:UUID,student:UUID|None=None,days:int=28,output:str='view',m=ME,db=DB):
+        return build_report(room,student,days,output,m,db)
+
+    def build_report(room,student,days,output,m,db,group_plan=False):
         if days not in (0,7,28,90) or output not in ('view','pdf','xlsx'):
             raise HTTPException(422,'无效报告选项')
         teacher=m.role=='teacher'
         if teacher:
-            manage(db,m,room,'grade')
+            manage(db,m,room,('publish','grade') if group_plan else 'grade')
         if output=='xlsx':
             require(teacher)
         if teacher and output!='view':
@@ -367,7 +370,7 @@ def routes(ME,DB,manage,require,audit):
             WHERE p.room=:r AND p.published IS NOT NULL AND p.opens<=now() AND x.active AND (a.departed_at IS NULL OR p.opens<=a.departed_at)
             AND (:days=0 OR p.opens>=now()-make_interval(days=>:days))
             AND (:whole OR a.student=:s) ORDER BY p.opens,p.id,u.name''',
-            staff=teacher,r=room,days=days,whole=not student,s=student or m.id).all()
+            staff=teacher and not group_plan,r=room,days=days,whole=not student,s=student or m.id).all()
         if output=='xlsx':
             audit(db,m,'export-grades',room)
             return workbook(rows)
@@ -451,7 +454,7 @@ def routes(ME,DB,manage,require,audit):
     def plan(room:UUID,student:UUID|None=None,days:int=28,m=ME,db=DB):
         if m.role!='teacher':
             require(query(db,'SELECT 1 FROM access WHERE room=:r AND member=:s',r=room,s=student).first())
-        data=report(room,student,days,'view',m,db)
+        data=build_report(room,student,days,'view',m,db,group_plan=not student)
         with tasklog.track(m,'insight',room):
             return advice(data,ai.settings(db,m.org,'insight'),'class' if not student else m.role)
 
