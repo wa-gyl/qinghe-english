@@ -55,11 +55,11 @@ def profile(db,org,agent):
     return query(db,"""SELECT * FROM ai_settings WHERE org=:o AND agent=:a""",o=org,a=agent).first()
 
 
-def settings(db=None,org=None,agent='default'):
+def settings(db=None,org=None,agent='default',*,load_skills=True):
     default=profile(db,org,'default') if db is not None else None
     row=default
     prompt=''
-    skills=teaching.active(db,org,agent) if agent in teaching.agents else ()
+    skills=teaching.active(db,org,agent) if load_skills and agent in teaching.agents else ()
     enabled=True
     if agent!='default':
         custom=profile(db,org,agent)

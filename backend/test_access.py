@@ -2229,3 +2229,51 @@ def test_tutor_repair_and_rejection_log(db,monkeypatch):
     replies=[quiz,dict(safe=False,reason='accuracy')]*2
     r=s.post(path,json=dict(text='来一道练习'))
     assert r.status_code==502 and '题目不够准确' in r.text and not replies
+
+
+def test_teacher_ai_permissions(db,monkeypatch):
+    import ai
+    monkeypatch.delenv('AI_KEY',raising=False)
+    admin,t,s,p=[client(name) for name in ('admin','teacher','student','parent')]
+    room=t.get('me').json()['rooms'][0]['id']
+    base='classes/'+room
+    path=base+'/agents'
+    parse=base+'/papers/recognize'
+    plan=base+'/insights/plan'
+    source=dict(original='1. He ___ home.')
+    for user in (p,s):
+        assert user.get('ai/readiness').status_code==403
+    state=t.get('ai/readiness').json()
+    assert state==admin.get('ai/readiness').json()
+    assert not state['speech']['enabled'] and not state['agents']['lesson']['configured']
+    assert not state['embedding'] and not state['rerank']
+    assert '请联系机构管理员' in t.post(parse,json=source).text
+    assert t.post(plan).json()['degraded'] and t.post(plan).json()['reason']
+    for name,value in dict(AI_KEY='private-key',AI_MODEL='private-model',AI_CHAT_URL='https://private.example/chat').items():
+        monkeypatch.setenv(name,value)
+    state=t.get('ai/readiness')
+    assert 'private' not in state.text and state.json()['agents']['generate']['configured']
+    assert all(set(x)=={'name','configured','enabled','vision'} for x in state.json()['agents'].values())
+    lesson=dict(plan='Review',slides=[dict(title='Today',text='Hello class',script='朗读一句话')])
+    task=dict(topic='past tense',agent='lesson',count=1)
+    quiz=dict(questions=[dict(stem='He ___ home.',options=['go','goes'],key='B')])
+    query(db,"UPDATE access SET permissions='{view,publish}' WHERE role='teacher'")
+    monkeypatch.setattr(ai,'chat',lambda *args,**kw:lesson)
+    assert t.post(path,json=task).is_success
+    assert t.post(path+'/deck',json=lesson).is_success
+    assert t.post(plan).is_success
+    assert t.post(plan+'?student='+s.get('me').json()['id']).status_code==403
+    assert t.get(base+'/insights').status_code==403
+    monkeypatch.setattr(ai,'chat',lambda *args,**kw:quiz)
+    assert t.post(path,json=dict(task,agent='generate')).is_success
+    assert t.post(parse,json=source).is_success
+    query(db,"UPDATE access SET permissions='{view,grade}' WHERE role='teacher'")
+    assert t.post(plan).is_success
+    for user in (t,admin):
+        for kind in ('lesson','generate'):
+            assert user.post(path,json=dict(task,agent=kind)).status_code==403
+        assert user.post(parse,json=source).status_code==403
+    assert admin.post(plan).status_code==403
+    monkeypatch.setattr(ai,'chat',lambda *args,**kw:dict(plan='Review'))
+    assert admin.post(path,json=dict(task,agent='manage')).is_success
+    assert t.post(path,json=dict(task,agent='manage')).status_code==403

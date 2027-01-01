@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useReadiness} from './readiness'
+const missing=useReadiness()
 import CourseSkills,{type Option} from './CourseSkills.vue'
 import {ref,watch,computed} from 'vue'
 import {Library,NotebookPen} from 'lucide-vue-next'
@@ -90,6 +92,8 @@ function upload(e:Event){
  if(file)run(()=>extract(file))
 }
 async function extract(file:File){
+ const reason=/\.(mp3|wav)$/i.test(file.name)?missing('speech'):/\.(png|jpe?g)$/i.test(file.name)?missing('parse',true):''
+ if(reason)throw Error(reason)
  if(text.value&&!confirm('替换编辑区文字？'))return
  if(file.size>16*1024**2)throw Error('文件不能超过 16 MB')
  if(/\.(mp3|wav|png|jpe?g)$/i.test(file.name)&&!confirm('将发送至机构的语音或视觉服务，请确认文件已脱敏并获得授权。'))return
@@ -142,7 +146,8 @@ defineExpose({prepare})
    <select v-if="!admin" aria-label="任务类型" v-model="agent" @change="plan=undefined;specialties=[]"><option value="lesson">教案与 PPT</option><option value="manage">班级教学分析</option></select>
    <CourseSkills v-if="agent==='lesson'" :options="options" v-model="specialties"/>
    <textarea v-model.trim="topic" maxlength="600" rows="3" placeholder="输入教学目标，例如用一般过去时设计一节 45 分钟的课，包含小组活动"/>
-   <button class="primary" @click="generate" :disabled="!topic">生成草稿</button>
+   <button class="primary" @click="generate" :disabled="!topic||!!missing(agent)" :title="missing(agent)">生成草稿</button>
+   <small class="aiReason" v-if="missing(agent)">{{missing(agent)}}</small>
    <article v-if="plan">
     <p>{{plan.sources.length?'检索来源 · '+plan.sources.join(' / '):'未命中资料，生成内容请对照教材核实。'}}</p>
     <div class="prose">{{plan.plan}}</div>
@@ -180,8 +185,10 @@ defineExpose({prepare})
         <option v-for="b in originals" :value="b.id" :key="b.id">{{b.title}} · {{b.edition}} · {{b.filename}}</option>
        </select>
       </template>
-      <input type="file" aria-label="知识库文件" accept=".docx,.ppt,.pptx,.pdf,.zip,.txt,.md,.jpg,.jpeg,.png,.mp3,.wav" @change="upload">
+      <input type="file" aria-label="知识库文件" :accept="'.docx,.ppt,.pptx,.pdf,.zip,.txt,.md'+(missing('parse',true)?'':',.jpg,.jpeg,.png')+(missing('speech')?'':',.mp3,.wav')" @change="upload">
       <small>文字版 PDF、DOCX、PPT / PPTX、UTF-8 文本或 Markdown。ZIP 最多 20 份上述文档，解压后合计 16 MB。图片需视觉模型，MP3 / WAV 需语音服务，限 20 秒英文。</small>
+      <small v-if="missing('parse',true)" class="aiReason">图片 · {{missing('parse',true)}}</small>
+      <small v-if="missing('speech')" class="aiReason">音频 · {{missing('speech')}}</small>
       <div class="slide" v-if="extracted&&extracted.sections.length>1">
        <strong>识别到 {{extracted.sections.length}} 个段落</strong>
        <select v-model="section" @change="choose" aria-label="选择教材片段">
@@ -194,7 +201,7 @@ defineExpose({prepare})
       <input placeholder="资料标题" maxlength="120" v-model.trim="title">
       <textarea placeholder="粘贴教材正文或核对提取结果，最多 6 万字" rows="6" maxlength="60000" v-model="text"/>
       <input placeholder="知识点与难度，例如 A1、天气、一般现在时" v-model.trim="keywords" maxlength="240">
-      <button :disabled="!text.trim()" @click="run(async()=>{keywords=(await api('library/analyze',{original:text})).keywords;share.student_safe=false},'已生成知识点，请核对后保存。')">AI 提取知识点</button>
+      <button :disabled="!text.trim()||!!missing('lesson')" :title="missing('lesson')" @click="run(async()=>{keywords=(await api('library/analyze',{original:text})).keywords;share.student_safe=false},'已生成知识点，请核对后保存。')">AI 提取知识点</button><small class="aiReason">{{missing('lesson')}}</small>
       <small>发送前 1.2 万字至机构备课模型</small>
       <select v-if="!admin" v-model="lesson" aria-label="关联教材课次" @change="share.student_safe=false">
        <option value="">不关联课次</option><option v-for="l in available" :key="l.id" :value="l.id">{{l.book}} · {{l.unit}} · {{l.title}}</option>

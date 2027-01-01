@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import {provideReadiness} from './readiness'
+const {state:aiState,failed:aiFailed,missing}=provideReadiness()
+const statusLabels={lesson:'备课',generate:'出题',parse:'解析',grade:'批改',insight:'讲评',manage:'教学分析',speech:'语音'}
 import FoxBuddy from './FoxBuddy.vue'
 import type {Option} from './CourseSkills.vue'
 import Studio from './Studio.vue'
@@ -124,6 +127,7 @@ async function api(path:string,body?:object,method=body?'POST':'GET',signal?:Abo
  return v
 }
 function clear(){
+ aiState.value=undefined;aiFailed.value=false
  resetting.value=false;page.value='home';me.value=undefined;members.value=[];room.value=teacher.value=password.value=newPass.value='';change.value=show.value=false
 }
 async function run(action:()=>Promise<void>){
@@ -145,6 +149,10 @@ async function select(id:string){
 }
 async function refresh(){
  const m:Me=await api('me')
+ aiState.value=undefined;aiFailed.value=false
+ if(['teacher','admin'].includes(m.role)){
+  try{aiState.value=await api('ai/readiness')}catch(e){if(!me.value&&String(e).includes('重新登录'))throw e;aiFailed.value=true}
+ }
  me.value=m;teacher.value=m.people.find(x=>x.role==='teacher')?.id??''
  epoch.value++;await select(m.rooms.find(x=>x.id===room.value)?.id??m.rooms[0]?.id??'')
 }
@@ -209,11 +217,17 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <AiStatus v-show="page==='ai'" v-if="admin" :api="api"/>
 <Classroom :recommendation="me.role==='student'?report?.data?.review.find(t=>t.ready)?.name:undefined" :student-name="me.name" @home="visit('home')" :initial="deckId" ref="lesson" v-if="classroom&&room" :key="me.id+room" :room="room" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <div v-show="!classroom">
+<section v-if="page==='ai'&&me.role==='teacher'" class="aiStatus" aria-label="AI 状态">
+<b>AI 状态</b>
+<span v-for="(label,k) in statusLabels" :key="k" :class="{offline:missing(k)}" :title="missing(k)">{{label}} {{!aiState?'…':missing(k)?'✗':'✓'}}</span>
+<small v-if="!aiState">{{missing('lesson')}}</small>
+<small v-else-if="Object.keys(statusLabels).some(k=>missing(k))">未就绪的服务请联系管理员在「AI 管理中心」启用并配置</small>
+</section>
 <div class="shortcuts" v-if="page==='ai'&&!admin">
-<button :disabled="!canPublish" @click="studio?.prepare()"><BookOpen/>智能备课</button>
-<button :disabled="!canPublish" @click="author('generate')"><Sparkles/>智能出题</button>
-<button :disabled="!canPublish" @click="author('import')"><NotebookPen/>试卷解析</button>
-<button :disabled="!canPublish&&!current?.permissions?.includes('grade')" @click="visit('insight')"><ChartNoAxesCombined/>学情分析</button>
+<button :disabled="!canPublish||!!missing('lesson')" :title="missing('lesson')" @click="studio?.prepare()"><BookOpen/>智能备课</button>
+<button :disabled="!canPublish||!!missing('generate')" :title="missing('generate')" @click="author('generate')"><Sparkles/>智能出题</button>
+<button :disabled="!canPublish||!!missing('parse')" :title="missing('parse')" @click="author('import')"><NotebookPen/>试卷解析</button>
+<button :disabled="(!canPublish&&!current?.permissions?.includes('grade'))||!!missing('insight')" :title="missing('insight')"  @click="visit('insight')"><ChartNoAxesCombined/>学情分析</button>
 <small v-if="!canPublish">当前班级未开放发布权限，请联系管理员</small></div>
 
 <Studio :publish="!!canPublish" ref="studio" v-show="page==='ai'" :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
@@ -266,6 +280,9 @@ body:has(.rail) header{position:sticky;top:0;z-index:6;padding:0 24px;border-bot
 .rail.compact button:nth-child(n+5):not(.more){display:none}
 .rail button{min-width:0;font-size:clamp(11px,3.2vw,13px)}
 .toolbar{gap:6px;font-size:14px;margin-bottom:10px}
+.aiStatus{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;color:#08745e}
+.aiStatus small,.aiStatus .offline,.aiReason{color:#895015}
+.aiStatus small{width:100%}
 .toolbar button{padding:9px 6px}
 .toolbar select{padding:8px}
 .shortcuts{display:grid;grid-template-columns:1fr 1fr}

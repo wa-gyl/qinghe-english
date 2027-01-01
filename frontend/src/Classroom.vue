@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useReadiness} from './readiness'
+const missing=useReadiness()
 import VoiceLab from './VoiceLab.vue'
 import CoachPanel from './CoachPanel.vue'
 import FoxBuddy from './FoxBuddy.vue'
@@ -195,7 +197,7 @@ async function ask(text:string,skill:string,conversation:string,redo=false,signa
 <pre>{{deck.source[idx].text||'没有可提取文字'}}</pre></div>
 <div>
 <label>学生可见文字<textarea maxlength="4000" v-model="page.text" @input="page.approved=false"/></label>
-<button :disabled="!page.text.trim()" @click="page.approved=false;run(draft)">生成本页讲稿</button>
+<button :disabled="!page.text.trim()||!!missing('lesson')" :title="missing('lesson')"  @click="page.approved=false;run(draft)">生成本页讲稿</button><small class="aiReason">{{missing('lesson')}}</small>
 <label>讲稿<textarea maxlength="2500" v-model="page.script" @input="page.approved=false"/></label>
 <label class="check"><input type="checkbox" v-model="page.approved">已核对本页，允许发布</label>
 </div></div>

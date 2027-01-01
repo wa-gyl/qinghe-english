@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useReadiness} from './readiness'
+const missing=useReadiness()
 import CoachPanel from './CoachPanel.vue'
 import FoxBuddy from './FoxBuddy.vue'
 import CourseSkills,{type Option} from './CourseSkills.vue'
@@ -223,7 +225,7 @@ async function save(publish=false){
  if(publish){
   const r=await props.api(base+'/'+id.value+'/publish',{revision:v.revision})
   f.published='yes';info.value='已发布给 '+r.count+' 名学生，答案保持隐藏。'
-  if(identify.value){
+  if(identify.value&&!missing('parse')){
    identify.value=false
    try{
     const tags=await props.api('classes/'+props.room+'/insights/recognize/'+id.value,{})
@@ -313,11 +315,11 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 <CourseSkills :options="options" v-model="specialties"/>
 <textarea v-model.trim="topic" maxlength="600" placeholder="出题范围、题型和难度，例如一般过去时单选题"/>
 <label>题数（1～15）<input v-model.number="count" type="number" min="1" max="15"></label>
-<button :disabled="!topic||!Number.isInteger(count)||count<1||count>15" @click="task(generate)">生成题目草稿</button>
+<button :title="missing('generate')" :disabled="!!missing('generate')||!topic||!Number.isInteger(count)||count<1||count>15" @click="task(generate)">生成题目草稿</button><small class="aiReason">{{missing('generate')}}</small>
 <h4>原卷文字</h4><input type="file" accept=".docx,.ppt,.pptx" @change="importPaper">
 <p>{{form.filename||'可手动出题，或导入 DOCX、PPT、PPTX'}}</p>
 <pre>{{form.original||'识别示例：\n1. How are you?\nA. Fine   B. Four\n2. Write about your day.'}}</pre>
-<button :disabled="!form.original" @click="task(ai)">使用机构 AI 重新整理</button>
+<button :title="missing('parse')" :disabled="!!missing('parse')||!form.original" @click="task(ai)">使用机构 AI 重新整理</button><small class="aiReason">{{missing('parse')}}</small>
 <p>仅提取文字，不保留版式。原件和参考答案不会发给学生。</p></aside>
 <div><article v-for="(q,i) in form.questions" :key="i">
 <div class="line"><b>第 {{i+1}} 题</b><button :disabled="form.questions.length===1" @click="form.questions.splice(i,1);dirty=true;server={}">移除</button></div>
@@ -379,7 +381,7 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 <span>已答 {{completed}} / {{form.questions.length}}</span>
 <button v-if="position+1<form.questions.length" class="green" @click="jump(position+1)">下一题</button>
 </div>
-<label v-if="teacher&&!form.published" class="line"><input style="width:auto" type="checkbox" v-model="identify">发布后自动识别知识点 · 同意发送脱敏题干和选项至机构模型</label>
+<label v-if="teacher&&!form.published" class="line"><input style="width:auto" type="checkbox" :disabled="!!missing('parse')" v-model="identify" :title="missing('parse')" >发布后自动识别知识点 · 同意发送脱敏题干和选项至机构模型 <small class="aiReason">{{missing('parse')}}</small></label>
 <div v-if="teacher&&!form.published"  class="line"><button @click="preview=false">返回编辑</button><button class="green" @click="publish">确认并发布</button></div>
 <div v-if="!teacher&&!frozen" class="line"><button @click="flush">保存进度</button><button v-if="!single||position+1===form.questions.length" class="green" @click="task(submit)">提交作业</button></div>
 </template>

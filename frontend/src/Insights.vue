@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useReadiness} from './readiness'
+const missing=useReadiness()
 import ReviewPlan,{type ReviewTopic} from './ReviewPlan.vue'
 import {ref,computed,watch} from 'vue'
 import {ChartNoAxesCombined,Download,Sparkles} from 'lucide-vue-next'
@@ -93,7 +95,8 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 </div>
 <section v-if="teacher||role==='parent'" class="coachPlan" :class="{family:!teacher}" :aria-busy="planning">
  <div class="flex"><b><Sparkles :size="19"/> 小禾 AI · {{planName}}</b>
- <button @click="run(plan)">{{planning?'正在分析…':suggestion?'更新计划':'生成'+planName+'计划'}}</button></div>
+ <button :disabled="teacher&&!!missing('insight')" :title="teacher?missing('insight'):''" @click="run(plan)">{{planning?'正在分析…':suggestion?'更新计划':'生成'+planName+'计划'}}</button></div>
+ <small class="aiReason" v-if="teacher&&missing('insight')">{{missing('insight')}}</small>
  <div aria-live="polite">
  <template v-if="suggestion">
   <p role="status" class="statWarning" v-if="suggestion.degraded||suggestion.source.includes('统计建议')">本次未使用 AI（{{suggestion.reason||'模型不可用'}}），以下为系统统计建议。启用 AI 请联系管理员。</p>
@@ -183,7 +186,7 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 <button :disabled="!name" @click="run(newTopic)">添加知识点</button></div>
 <p>先保存作业，再选择题目并勾选标签。调整标签会重新统计历史成绩，不改变分数。</p>
 <select aria-label="作业" v-model="paper" @change="position=0;syncTags()"><option v-for="p in catalog.papers" :value="p.id">{{p.title}} · {{p.id.slice(0,5)}}</option></select>
-<button v-if="active?.published" @click="run(recognize)">小禾 AI · 补齐未标注题目</button>
+<button v-if="active?.published" :disabled="!!missing('parse')" :title="missing('parse')" @click="run(recognize)" >小禾 AI · 补齐未标注题目</button><small v-if="active?.published" class="aiReason">{{missing('parse')}}</small>
 <select aria-label="题号" v-model="position" @change="syncTags"><option v-for="(q,i) in active?.questions" :value="i">{{i+1}}. {{q.stem.slice(0,40)}}</option></select>
 <div v-for="t in catalog.topics" class="topic">
 <label><input type="checkbox" :disabled="!paper||(t.archived&&!selected.includes(t.id))" v-model="selected" :value="t.id">{{t.skill}} · {{t.name}}{{t.archived?'（归档）':''}}</label>

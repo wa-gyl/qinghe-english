@@ -269,16 +269,45 @@ def inherit(agent:str,m=ME,db=DB):
     return {'ok':True}
 
 
+COACH_CASES={'tutor':('grammar_tutor','怎样判断时态？'),'speaking':('pronunciation_coach','怎么练习重音？')}
+
+
+@app.get(api+'/ai/readiness')
+def readiness(m=ME,db=DB):
+    require(m.role in ('teacher','admin'))
+    off={r.skill for r in query(db,'SELECT skill FROM disabled_skills WHERE org=:o',o=m.org)}
+    agents={}
+    for key,(name,_) in ai.agents.items():
+        cfg=ai.settings(db,m.org,key,load_skills=False)
+        enabled=cfg.enabled
+        if key in COACH_CASES:
+            enabled=enabled and cfg.tutor and COACH_CASES[key][0] not in off
+        agents[key]=dict(name=name,enabled=enabled,configured=ai.configured(cfg),vision=bool(cfg.vision.strip()))
+    row=speech.settings(db,m)
+    voice=bool(row and row.enabled)
+    if voice:
+        try:
+            voice=bool(ai.cipher().decrypt(row.secret))
+        except (ai.InvalidToken,OSError,ValueError):
+            voice=False
+    return dict(agents=agents,speech=dict(enabled=voice),embedding=agents['embedding']['configured'],
+                rerank=agents['rerank']['configured'])
+
+
 @app.post(api+'/admin/ai/coach-test')
 def coach_test(agent:str='tutor',continuous:bool=False,m=ME,db=DB):
     admin(m)
-    require(agent in ('tutor','speaking'))
-    with tasklog.track(m,'test') as task:
+    return coach_sample(agent,continuous,m,db)
+
+
+def coach_sample(agent,continuous,m,db,room=None):
+    require(agent in COACH_CASES)
+    with tasklog.track(m,'test',room) as task:
         c=ai.settings(db,m.org,agent)
         reason=classroom.coach_unavailable(c)
         if reason:
             raise HTTPException(503,reason)
-        skill,text=('grammar_tutor','怎样判断时态？') if agent=='tutor' else ('pronunciation_coach','怎么练习重音？')
+        skill,text=COACH_CASES[agent]
         if query(db,'SELECT 1 FROM disabled_skills WHERE org=:o AND skill=:k',o=m.org,k=skill).first():
             raise HTTPException(422,teaching.basics[skill][1]+'技能已停用')
         history=[]

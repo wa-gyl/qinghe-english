@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useReadiness} from './readiness'
+const missing=useReadiness()
 import type {ReviewTopic} from './ReviewPlan.vue'
 import PracticeSet from './PracticeSet.vue'
 import {ref,watch,computed} from 'vue'
@@ -98,7 +100,7 @@ async function release(r:Row){
  if(!confirm('向'+r.name+'及绑定家长公布 '+r.total+' 分？答案状态不变。'))return
  await props.api(path(r)+'/release?version='+r.version,{})
  await load()
- if(autoSet.value){
+ if(autoSet.value&&!missing('generate')){
   try{await generate(r,true)}
   catch(e){msg.value='成绩已公布，未生成练习。'+(e as Error).message}
  }
@@ -148,7 +150,8 @@ defineExpose({rows})
 </div>
 <div v-else class="response">{{detail.answers[i]||'未作答'}}</div>
 <p v-if="detail.automatic[i]!=null">自动判分　{{detail.automatic[i]}} 分</p>
-<button v-else-if="!selected.departed_at" @click="run(()=>ai(i))">{{q.kind==='photo'?'识别手写并建议评分':'AI 辅助批改'}}</button>
+<button v-else-if="!selected.departed_at" :disabled="!!missing('grade',q.kind==='photo')" :title="missing('grade',q.kind==='photo')" @click="run(()=>ai(i))" >{{q.kind==='photo'?'识别手写并建议评分':'AI 辅助批改'}}</button>
+<small v-if="!selected.departed_at&&detail.automatic[i]==null" class="aiReason">{{missing('grade',q.kind==='photo')}}</small>
 <p v-if="hints[i]">{{hints[i].transcription}}　{{hints[i].comment}}　建议分：{{hints[i].score??'需人工判断'}}</p>
 <label v-if="!selected.departed_at">确认得分 <input type="number" min="0" :max="q.points" v-model.number="scores[i]"> / {{q.points}}</label>
 </article>
@@ -161,7 +164,7 @@ defineExpose({rows})
 </template>
 <template v-else>
 <label class="notebook" v-if="role==='teacher'&&rights.includes('publish')&&rights.includes('record')">
-<input type="checkbox" v-model="autoSet">本次在本班公布成绩时自动出题 · 同意发送已脱敏的失分题干、知识点和得分率至机构模型</label>
+<input type="checkbox" :disabled="!!missing('generate')" v-model="autoSet" >本次在本班公布成绩时自动出题 · 同意发送已脱敏的失分题干、知识点和得分率至机构模型 <small class="aiReason">{{missing('generate')}}</small></label>
 <article v-for="a in assigned" :key="a.id">
 <strong>{{a.focus}}</strong> · {{a.title}}
 <PracticeSet :base="insight" :assigned="a.id" :api="api" topic="" :days="0" @finished="emit('practiced')" @closed="assigned=assigned.filter(x=>x.id!==a.id)"/>
@@ -176,7 +179,7 @@ defineExpose({rows})
 <template v-if="role==='teacher'"><span>{{!r.submitted?'未交':!r.version?(r.departed_at?'未批改':'待复核'):r.total+' 分 · '+(r.released?'已公布':'待公布')}}</span>
 <template v-if="!r.departed_at&&r.released&&rights.includes('publish')">
 <small v-if="r.tailored==='已发放'">专项已发放</small>
-<button v-else :class="{primary:r.tailored}" @click="run(()=>generate(r))">{{r.tailored?'审核专项练习':'小禾出题'}}</button>
+<button v-else :disabled="!r.tailored&&!!missing('generate')" :title="r.tailored?'':missing('generate')" :class="{primary:r.tailored}"  @click="run(()=>generate(r))">{{r.tailored?'审核专项练习':'小禾出题'}}</button>
 </template>
 <button v-if="r.submitted" @click="run(()=>review(r))">{{r.departed_at||r.version?'查看记录':'批改'}}</button>
 <button v-if="!r.departed_at&&r.version&&!r.released&&rights.includes('record')" @click="run(()=>release(r))">公布成绩</button></template>
