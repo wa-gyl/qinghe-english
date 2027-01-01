@@ -271,10 +271,15 @@ async function submit(){
 function warn(e:BeforeUnloadEvent){if(dirty.value){e.preventDefault();e.returnValue=true}}
 window.addEventListener('beforeunload',warn)
 onBeforeUnmount(()=>{clearTimeout(timer);window.removeEventListener('beforeunload',warn)})
-function author(mode:'generate'|'import'){
- if(busy.value)return
- if(!id.value)start()
- nextTick(()=>editor.value?.querySelector<HTMLElement>(mode==='generate'?'aside textarea':'aside input[type=file]')?.focus())
+async function author(mode:'generate'|'import'){
+ if(busy.value)return false
+ if(!id.value||form.value.published)start()
+ preview.value=false
+ await nextTick()
+ const field=editor.value?.querySelector<HTMLElement>(mode==='generate'?'aside textarea':'aside input[type=file]')
+ field?.focus({preventScroll:true})
+ field?.scrollIntoView({block:'center'})
+ return !!field
 }
 function fromHome(key:string){
  if(busy.value||id.value===key)return

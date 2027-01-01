@@ -133,7 +133,8 @@ function prepare(){
  if(!planning.value)return
  planning.value.open=true
  if(agent.value!=='lesson'){agent.value='lesson';plan.value=undefined;specialties.value=[]}
- planning.value.querySelector('textarea')?.focus()
+ planning.value.querySelector('textarea')?.focus({preventScroll:true})
+ planning.value.scrollIntoView({block:'center'})
 }
 defineExpose({prepare})
 </script>

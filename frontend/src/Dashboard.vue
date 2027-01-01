@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onUnmounted,ref,watch} from 'vue'
-import {ArrowRight,BookOpen,CalendarDays,CheckCircle2,ChevronRight,ClipboardCheck,FileText,GraduationCap,Layers,MessageCircle,NotebookPen,Play,Plus,UserRound} from 'lucide-vue-next'
+import {Sparkles,ArrowRight,BookOpen,CalendarDays,CheckCircle2,ChevronRight,ClipboardCheck,FileText,GraduationCap,Layers,MessageCircle,NotebookPen,Play,Plus,UserRound} from 'lucide-vue-next'
 type Person={name:string,role:string}
 type Paper={id:string,title:string,due:string,submitted:string,published:string,category:string}
 type Deck={id:string,filename:string,position:number|null}
@@ -90,6 +90,10 @@ function due(s:string){return new Date(s).toLocaleString('zh-CN',{month:'numeric
    </div>
   </div>
   <template v-if="teacher">
+   <div class="panel">
+    <h2>教学助手</h2>
+    <button class="line" @click="emit('visit','ai')"><Sparkles/>AI 备课 / 出题 / 讲评<ChevronRight/></button>
+   </div>
    <div class="panel todo">
     <h2>待办事项</h2>
     <button v-if="grade" class="line" @click="emit('visit','grading')"><NotebookPen/>待批改作业<strong>{{pending.length}}</strong><ChevronRight/></button>

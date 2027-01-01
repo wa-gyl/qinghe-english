@@ -178,9 +178,27 @@ def admin(m):
 def ai_tasks(status:str='',kind:str='',page:int=1,m=ME,db=DB):
     admin(m)
     require(1<=page<=1000000)
+    kinds=task_names()
+    return dict(kinds=kinds,**tasklog.history(db,m.org,status,kind,page))
+
+def task_names():
     kinds={k:v[0] for k,v in ai.agents.items() if k!='rerank'}
     kinds.update(self_quiz='学生自主出题',recognize='识别知识点',tailored='个性化出题',practice='专项练习',voice='语音对话',pronunciation='发音评测',search='教材检索',script='课件讲稿',test='模型测试')
-    return dict(kinds=kinds,**tasklog.history(db,m.org,status,kind,page))
+    return kinds
+
+
+@app.get(api+'/ai/my-tasks')
+def my_tasks(m=ME,db=DB):
+    require(m.role=='teacher')
+    names=task_names()
+    rows=query(db,'''SELECT kind,status,started,
+        (SELECT x->>'diagnosis' FROM jsonb_array_elements(steps) WITH ORDINALITY AS d(x,n)
+         WHERE x ? 'diagnosis' ORDER BY n DESC LIMIT 1) diagnosis
+        FROM ai_tasks WHERE org=:o AND actor=:m AND role='teacher'
+        ORDER BY started DESC,id DESC LIMIT 10''',o=m.org,m=m.id)
+    return [dict(kind=names.get(r.kind,'教学任务'),status=r.status,started=r.started,
+                 diagnosis=r.diagnosis or ('请联系管理员在「AI 管理中心」检查服务配置' if r.status=='failed' else '')) for r in rows]
+
 
 class ModelConfig(BaseModel):
     endpoint:str=Field(min_length=1,max_length=512)
@@ -300,16 +318,33 @@ def coach_test(agent:str='tutor',continuous:bool=False,m=ME,db=DB):
     return coach_sample(agent,continuous,m,db)
 
 
+class CoachPreview(BaseModel,extra='forbid'):
+    room:UUID
+    agent:Literal['tutor','speaking']
+
+
+@app.post(api+'/ai/coach-preview')
+def coach_preview(body:CoachPreview,m=ME,db=DB):
+    require(m.role=='teacher')
+    manage(db,m,body.room,'view')
+    result=coach_sample(body.agent,False,m,db,body.room)
+    if result['source']=='实测失败':
+        raise ai.unavailable(502)
+    return dict(source=result['source'],text=result['text'])
+
+
 def coach_sample(agent,continuous,m,db,room=None):
     require(agent in COACH_CASES)
     with tasklog.track(m,'test',room) as task:
         c=ai.settings(db,m.org,agent)
         reason=classroom.coach_unavailable(c)
         if reason:
+            if room:
+                raise ai.unavailable()
             raise HTTPException(503,reason)
         skill,text=COACH_CASES[agent]
         if query(db,'SELECT 1 FROM disabled_skills WHERE org=:o AND skill=:k',o=m.org,k=skill).first():
-            raise HTTPException(422,teaching.basics[skill][1]+'技能已停用')
+            raise HTTPException(422,teaching.basics[skill][1]+'技能已停用，请联系机构管理员在「AI 管理中心」启用')
         history=[]
         results=[]
         for question in ([text,'换个例子，用一句英语说明，再让我试一试。'] if continuous else [text]):

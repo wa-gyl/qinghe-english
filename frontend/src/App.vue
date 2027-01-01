@@ -2,6 +2,7 @@
 import {provideReadiness} from './readiness'
 const {state:aiState,failed:aiFailed,missing}=provideReadiness()
 const statusLabels={lesson:'备课',generate:'出题',parse:'解析',grade:'批改',insight:'讲评',manage:'教学分析',speech:'语音'}
+import TeacherAI from './TeacherAI.vue'
 import FoxBuddy from './FoxBuddy.vue'
 import type {Option} from './CourseSkills.vue'
 import Studio from './Studio.vue'
@@ -85,9 +86,17 @@ const primary=computed(()=>links.value.flatMap(x=>{
 }))
 const active=computed(()=>activeGroup.value?.ids[0]??page.value)
 const overflow=computed(()=>primary.value.length>5?primary.value.slice(4):[])
-function author(mode:'generate'|'import'){
- visit('papers')
- if(page.value==='papers')papers.value?.author(mode)
+async function jumpAI(mode:'lesson'|'generate'|'import'|'insight'){
+ const target=mode==='lesson'?'ai':mode==='insight'?'insight':'papers'
+ visit(target)
+ await nextTick()
+ if(page.value!==target)return
+ if(mode==='lesson')studio.value?.prepare()
+ else if(mode==='insight')report.value?.focusPlan()
+ else if(!await papers.value?.author(mode))return
+ const message={lesson:'已定位到智能备课，请填写教学目标',generate:'已定位到 AI 出题，请填写范围和难度',import:'已定位到原卷导入，请先选择文件',insight:'已定位到讲评计划，可生成教学建议'}[mode]
+ msg.value=message
+ window.setTimeout(()=>{if(msg.value===message)msg.value=''},3500)
 }
 const deckId=ref('')
 function homeAction(target:string,id:string){
@@ -123,7 +132,7 @@ async function api(path:string,body?:object,method=body?'POST':'GET',signal?:Abo
  const res=await fetch('/api/v1/'+path,{signal,method,headers:{'Content-Type':body instanceof File?'application/octet-stream':'application/json','X-Qinghe':'1'},body:body instanceof File?body:JSON.stringify(body)})
  const v=await res.json()
  if(res.status===401)clear()
- if(!res.ok)throw Object.assign(Error(typeof v.detail==='string'?v.detail:'请检查输入内容'),{fields:v.fields})
+ if(!res.ok)throw Object.assign(Error(typeof v.detail==='string'?v.detail:'请检查输入内容'),{fields:v.fields,status:res.status})
  return v
 }
 function clear(){
@@ -151,7 +160,7 @@ async function refresh(){
  const m:Me=await api('me')
  aiState.value=undefined;aiFailed.value=false
  if(['teacher','admin'].includes(m.role)){
-  try{aiState.value=await api('ai/readiness')}catch(e){if(!me.value&&String(e).includes('重新登录'))throw e;aiFailed.value=true}
+  try{aiState.value=await api('ai/readiness')}catch(e){if((e as {status?:number}).status===401)throw e;aiFailed.value=true}
  }
  me.value=m;teacher.value=m.people.find(x=>x.role==='teacher')?.id??''
  epoch.value++;await select(m.rooms.find(x=>x.id===room.value)?.id??m.rooms[0]?.id??'')
@@ -199,7 +208,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <b v-else-if="page==='home'">{{admin?'机构概览':me.role==='parent'?'孩子的学习':me.name+'，你好！'}}</b>
 <b v-else><component :is="primary.find(x=>x.id===active)?.icon||Menu"/>{{primary.find(x=>x.id===active)?.label||'更多'}}</b>
 <select v-if="me.role!=='student'&&room&&(!admin||['operations','settings','roster','progress','ai'].includes(page))" aria-label="切换班级" :value="room" :disabled="busy" @change="switchRoom"><option v-for="r in me.rooms" :key="r.id" :value="r.id">{{r.name}}</option></select>
-<button class="aiLink" v-if="me.role==='teacher'&&['papers','insight','grading'].includes(page)" @click="visit('ai')"><Sparkles/>AI 中心</button>
+<button class="aiLink" v-if="me.role==='teacher'&&page!=='ai'" @click="visit('ai')"><Sparkles/>AI 中心</button>
 <FoxBuddy v-if="me.role==='student'&&page==='home'" class="hello"/>
 <button aria-label="刷新" title="刷新" :disabled="busy" @click="canLeave()&&run(refresh)"><RefreshCw/></button>
 </div>
@@ -224,12 +233,13 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <small v-else-if="Object.keys(statusLabels).some(k=>missing(k))">未就绪的服务请联系管理员在「AI 管理中心」启用并配置</small>
 </section>
 <div class="shortcuts" v-if="page==='ai'&&!admin">
-<button :disabled="!canPublish||!!missing('lesson')" :title="missing('lesson')" @click="studio?.prepare()"><BookOpen/>智能备课</button>
-<button :disabled="!canPublish||!!missing('generate')" :title="missing('generate')" @click="author('generate')"><Sparkles/>智能出题</button>
-<button :disabled="!canPublish||!!missing('parse')" :title="missing('parse')" @click="author('import')"><NotebookPen/>试卷解析</button>
-<button :disabled="(!canPublish&&!current?.permissions?.includes('grade'))||!!missing('insight')" :title="missing('insight')"  @click="visit('insight')"><ChartNoAxesCombined/>学情分析</button>
+<button :disabled="!canPublish||!!missing('lesson')" :title="missing('lesson')" @click="jumpAI('lesson')"><BookOpen/>智能备课</button>
+<button :disabled="!canPublish||!!missing('generate')" :title="missing('generate')" @click="jumpAI('generate')"><Sparkles/>智能出题</button>
+<button :disabled="!canPublish||!!missing('parse')" :title="missing('parse')" @click="jumpAI('import')"><NotebookPen/>试卷解析</button>
+<button :disabled="(!canPublish&&!current?.permissions?.includes('grade'))||!!missing('insight')" :title="missing('insight')"  @click="jumpAI('insight')"><ChartNoAxesCombined/>学情分析</button>
 <small v-if="!canPublish">当前班级未开放发布权限，请联系管理员</small></div>
 
+<TeacherAI v-if="page==='ai'&&me.role==='teacher'" :key="room+epoch" :api="api" :room="room"/>
 <Studio :publish="!!canPublish" ref="studio" v-show="page==='ai'" :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
 <Messages v-show="page==='inbox'" ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
 <Papers v-show="page==='papers'" :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
@@ -263,6 +273,10 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 .shortcuts button{flex:1}
 body:has(.rail) header{position:sticky;top:0;z-index:6;padding:0 24px;border-bottom:1px solid #e4ece8}
 .workspace{width:min(calc(100% - 268px),1190px);margin-left:calc(236px + max(0px,(100% - 1458px)/2))}
+.aiStatus{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;color:#08745e}
+.aiStatus small,.aiStatus .offline,.aiReason{color:#895015}
+.aiStatus small{width:100%}
+.workspace button:disabled{cursor:not-allowed;opacity:.55}
 .toolbar,.shortcuts{display:flex;gap:10px;align-items:center;margin-bottom:18px;flex-wrap:wrap}
 .toolbar b{margin-right:auto}
 .toolbar select{width:auto;max-width:42%;min-width:0}
@@ -280,9 +294,6 @@ body:has(.rail) header{position:sticky;top:0;z-index:6;padding:0 24px;border-bot
 .rail.compact button:nth-child(n+5):not(.more){display:none}
 .rail button{min-width:0;font-size:clamp(11px,3.2vw,13px)}
 .toolbar{gap:6px;font-size:14px;margin-bottom:10px}
-.aiStatus{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;color:#08745e}
-.aiStatus small,.aiStatus .offline,.aiReason{color:#895015}
-.aiStatus small{width:100%}
 .toolbar button{padding:9px 6px}
 .toolbar select{padding:8px}
 .shortcuts{display:grid;grid-template-columns:1fr 1fr}

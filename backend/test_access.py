@@ -2277,3 +2277,34 @@ def test_teacher_ai_permissions(db,monkeypatch):
     monkeypatch.setattr(ai,'chat',lambda *args,**kw:dict(plan='Review'))
     assert admin.post(path,json=dict(task,agent='manage')).is_success
     assert t.post(path,json=dict(task,agent='manage')).status_code==403
+
+
+def test_teacher_preview_is_private(db,monkeypatch):
+    import ai,classroom
+    t,a,s,p,other=[client(x) for x in ('teacher','admin','student','parent','other_teacher')]
+    path='ai/coach-preview'
+    tasks='ai/my-tasks'
+    body=dict(room=t.get('me').json()['rooms'][0]['id'],agent='tutor')
+    for user in (a,s,p,other):
+        assert user.post(path,json=body).status_code==403
+    for user in (a,s,p):
+        assert user.get(tasks).status_code==403
+    assert t.post(path,json=dict(body,room=client('student2').get('me').json()['rooms'][0]['id'])).status_code==403
+    assert t.post(path,json=dict(body,text='custom')).status_code==422
+    assert t.post(path,json=dict(body,agent='lesson')).status_code==422
+    assert not t.get(tasks).json()
+    monkeypatch.setattr(ai,'settings',lambda *a,**kw:ai.Config('https://private.example','private-model','','private-key',True,True,prompt='private-prompt'))
+    def model(system,text,config):
+        if '审核面向' in system:
+            return dict(safe=True)
+        assert '怎样判断时态' in text or '怎么练习重音' in text
+        return dict(explanation='先找时间词。')
+    monkeypatch.setattr(classroom,'model',model)
+    for key in ('tutor','speaking'):
+        r=t.post(path,json=dict(body,agent=key))
+        assert r.json()==dict(source='小禾 AI 讲解',text='先找时间词。')
+    assert len(t.get(tasks).json())==2 and not other.get(tasks).json()
+    assert 'private' not in t.get(tasks).text and '先找时间词' not in t.get(tasks).text
+    assert 'private' not in t.get('ai/readiness').text
+    query(db,"UPDATE ai_tasks SET actor=:a WHERE role='teacher'",a=a.get('me').json()['id'])
+    assert not t.get(tasks).json()

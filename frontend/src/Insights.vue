@@ -79,7 +79,12 @@ async function mark(id:string,done:boolean){
  await props.api(base+'/study/'+id+'?done='+done,{},'PUT')
  await load()
 }
-defineExpose({data,refreshPractice:()=>run(refreshPractice)})
+const planBox=ref<HTMLElement>()
+function focusPlan(){
+ planBox.value?.focus({preventScroll:true})
+ planBox.value?.scrollIntoView({block:'center'})
+}
+defineExpose({data,focusPlan,refreshPractice:()=>run(refreshPractice)})
 </script>
 <template>
 <section class="insight" v-if="!teacher||rights.includes('grade')||rights.includes('publish')">
@@ -93,7 +98,7 @@ defineExpose({data,refreshPractice:()=>run(refreshPractice)})
 </select>
 <select aria-label="统计周期" v-model="days" @change="run(load)"><option v-for="n in [7,28,90,0]" :value="n">{{n?'近 '+n+' 天':'全部时间'}}</option></select>
 </div>
-<section v-if="teacher||role==='parent'" class="coachPlan" :class="{family:!teacher}" :aria-busy="planning">
+<section ref="planBox" tabindex="-1" v-if="teacher||role==='parent'" class="coachPlan" :class="{family:!teacher}" :aria-busy="planning">
  <div class="flex"><b><Sparkles :size="19"/> 小禾 AI · {{planName}}</b>
  <button :disabled="teacher&&!!missing('insight')" :title="teacher?missing('insight'):''" @click="run(plan)">{{planning?'正在分析…':suggestion?'更新计划':'生成'+planName+'计划'}}</button></div>
  <small class="aiReason" v-if="teacher&&missing('insight')">{{missing('insight')}}</small>
