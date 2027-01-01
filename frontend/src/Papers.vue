@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {useReadiness} from './readiness'
 const missing=useReadiness()
+defineEmits<{ai:[mode:'generate'|'import']}>()
 import CoachPanel from './CoachPanel.vue'
 import FoxBuddy from './FoxBuddy.vue'
 import CourseSkills,{type Option} from './CourseSkills.vue'
@@ -296,6 +297,12 @@ defineExpose({items,author,fromHome,canLeave:()=>!dirty.value||confirm('有未�
 <button v-if="id" :disabled="busy" @click="task(back)">返回列表</button>
 <button v-else-if="teacher" class="green" @click="start"><Plus/>创建作业</button></div>
 <template v-if="!id">
+<div v-if="teacher" class="line">
+ <button :disabled="busy||!!missing('generate')" :title="missing('generate')" @click="$emit('ai','generate')">AI 出题</button>
+ <button :disabled="busy||!!missing('parse')" :title="missing('parse')" @click="$emit('ai','import')">AI 试卷解析</button>
+</div>
+<small class="aiReason" v-if="teacher&&missing('generate')">出题 · {{missing('generate')}}</small>
+<small class="aiReason" v-if="teacher&&missing('parse')">解析 · {{missing('parse')}}</small>
 <div class="segments" aria-label="作业状态"><button v-for="f in filters" :key="f" :aria-pressed="filter===f" @click="filter=f">{{f}}</button></div>
 <p v-if="!visible.length" class="empty">{{items.length?'没有符合条件的作业':'本班暂无作业'}}</p>
 <button class="row" v-for="x in visible" :key="x.id" :disabled="busy" @click="open(x)">

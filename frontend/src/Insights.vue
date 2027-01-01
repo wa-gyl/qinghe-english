@@ -67,11 +67,11 @@ async function saveTags(){
  await props.api(base+'/tags/'+paper.value+'/'+position.value,selected.value,'PUT')
  await refreshTags();await load();msg.value='已更新本题标签和学情统计'
 }
-async function plan(){
+async function plan(statistics=false){
  const scope=search.value
  planning.value=true
  try{
-  const result=await props.api(base+'/plan'+scope,{})
+  const result=await props.api(base+'/plan'+scope+(statistics?'&statistics=true':''),{})
   if(scope===search.value)suggestion.value=result
  }finally{planning.value=false}
 }
@@ -101,7 +101,10 @@ defineExpose({data,focusPlan,refreshPractice:()=>run(refreshPractice)})
 <section ref="planBox" tabindex="-1" v-if="teacher||role==='parent'" class="coachPlan" :class="{family:!teacher}" :aria-busy="planning">
  <div class="flex"><b><Sparkles :size="19"/> 小禾 AI · {{planName}}</b>
  <button :disabled="teacher&&!!missing('insight')" :title="teacher?missing('insight'):''" @click="run(plan)">{{planning?'正在分析…':suggestion?'更新计划':'生成'+planName+'计划'}}</button></div>
- <small class="aiReason" v-if="teacher&&missing('insight')">{{missing('insight')}}</small>
+ <div v-if="teacher&&missing('insight')" class="flex">
+  <small class="aiReason">{{missing('insight')}}</small>
+  <button @click="run(()=>plan(true))">查看统计建议</button>
+ </div>
  <div aria-live="polite">
  <template v-if="suggestion">
   <p role="status" class="statWarning" v-if="suggestion.degraded||suggestion.source.includes('统计建议')">本次未使用 AI（{{suggestion.reason||'模型不可用'}}），以下为系统统计建议。启用 AI 请联系管理员。</p>

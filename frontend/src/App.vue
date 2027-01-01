@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {provideReadiness} from './readiness'
 const {state:aiState,failed:aiFailed,missing}=provideReadiness()
-const statusLabels={lesson:'备课',generate:'出题',parse:'解析',grade:'批改',insight:'讲评',manage:'教学分析',speech:'语音'}
+const statusLabels={lesson:'备课',generate:'出题',parse:'解析',grade:'批改',insight:'讲评',manage:'教学分析',tutor:'助教',speaking:'口语陪练',speech:'语音服务'}
 import TeacherAI from './TeacherAI.vue'
 import FoxBuddy from './FoxBuddy.vue'
 import type {Option} from './CourseSkills.vue'
@@ -228,7 +228,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <div v-show="!classroom">
 <section v-if="page==='ai'&&me.role==='teacher'" class="aiStatus" aria-label="AI 状态">
 <b>AI 状态</b>
-<span v-for="(label,k) in statusLabels" :key="k" :class="{offline:missing(k)}" :title="missing(k)">{{label}} {{!aiState?'…':missing(k)?'✗':'✓'}}</span>
+<span v-for="(label,k) in statusLabels" :key="k" :class="{offline:missing(k)}" :title="missing(k)">{{label}} {{!aiState?'…':k==='speech'?(missing(k)?'未启用':'已启用'):missing(k)?'✗':'✓'}}</span>
 <small v-if="!aiState">{{missing('lesson')}}</small>
 <small v-else-if="Object.keys(statusLabels).some(k=>missing(k))">未就绪的服务请联系管理员在「AI 管理中心」启用并配置</small>
 </section>
@@ -242,7 +242,7 @@ run(async()=>{try{await refresh()}catch(e){if((e as Error).message!=='请重新�
 <TeacherAI v-if="page==='ai'&&me.role==='teacher'" :key="room+epoch" :api="api" :room="room"/>
 <Studio :publish="!!canPublish" ref="studio" v-show="page==='ai'" :options="me.specialties" v-if="admin||me.role==='teacher'" :key="me.id+room" :api="api" :room="room" :admin="admin" :epoch="epoch"/>
 <Messages v-show="page==='inbox'" ref="inbox" v-if="room && !admin && members.length" :key="me.id+room" :room="room" :role="me.role" :members="members" :api="api"/>
-<Papers v-show="page==='papers'" :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
+<Papers @ai="jumpAI" v-show="page==='papers'" :options="me.specialties" ref="papers" v-if="room && (me.role==='student' || me.rooms.find(x=>x.id===room)?.permissions?.includes('publish'))" :key="me.id+room" :room="room" :name="me.rooms.find(x=>x.id===room)!.name" :teacher="me.role==='teacher'" :api="api" :epoch="epoch"/>
 <Grading :schedule="me.role==='student'?report?.data?.review:undefined" @practiced="report?.refreshPractice()" v-show="page==='grading'" ref="grading" :room-name="me.rooms.find(x=>x.id===room)?.name||''" v-if="room && (me.role==='student'||me.role==='parent'||me.rooms.find(x=>x.id===room)?.permissions?.includes('grade'))" :key="me.id+room" :room="room" :role="me.role" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
 <Insights v-show="page==='insight'" ref="report" v-if="room && me.role!=='admin' && (me.role!=='parent'||members.length>0)" :key="me.id+room" :room="room" :role="me.role" :uid="me.id" :members="members" :rights="me.rooms.find(x=>x.id===room)?.permissions||[]" :epoch="epoch" :api="api"/>
 <p v-if="!room" v-show="page!=='home'">暂无可查看的班级。</p>

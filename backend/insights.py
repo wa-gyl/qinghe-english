@@ -96,14 +96,15 @@ HOME_TASKS = ['请孩子挑三个学过的词，指着身边的东西说一说',
               '请孩子读一小段课文，讲讲主要内容，再指出依据','请孩子写两句今天发生的事，读给你听，再自己检查动词']
 
 
-def advice(report,config=None,audience='student'):
+def advice(report,config=None,audience='student',statistics=False):
 
     # Only accept a choice of prewritten practice plans, never return raw model text.
     evidence=[dict(skill=s['skill'],rate=s['rate'],samples=s['n']) for s in report['skills']
               if s['n']>=5 and s['rate']<85]
+    reason='仅查看系统统计建议' if statistics else '模型未启用或未配置'
     if not evidence:
         tasklog.fallback('无符合条件的训练项')
-        return dict(source='统计建议',text=report['tip'],degraded=True,reason='暂无符合条件的训练项' if ai.configured(config) else '模型未启用或未配置')
+        return dict(source='统计建议',text=report['tip'],degraded=True,reason='暂无符合条件的训练项' if not statistics and ai.configured(config) else reason)
     focus=min(evidence,key=lambda item:(item['rate'],-item['samples']))
     teacher=audience in ('class','teacher')
     label={'class':'班级讲评','teacher':'个人辅导','parent':'家庭陪练','student':'自主练习'}[audience]
@@ -120,9 +121,9 @@ def advice(report,config=None,audience='student'):
             steps=[('今晚 5 分钟',HOME_TASKS[idx]+'。'),('孩子卡住时','先问“你已经会哪一步了？”让孩子翻课本找线索，留一点思考时间。'),
                    (f'第 {days} 天回顾','换一个类似场景，请孩子独立试一次。把仍需帮助的地方记下来，告诉老师。')]
         return dict(source=source,text=basis,steps=steps,skill=skill,days=days)
-    if not ai.configured(config):
+    if statistics or not ai.configured(config):
         tasklog.fallback('模型未启用')
-        return dict(plan(focus,3,'统计建议'),degraded=True,reason='模型未启用或未配置')
+        return dict(plan(focus,3,'统计建议'),degraded=True,reason=reason)
     try:
         choice=ai.chat(f'场景为{label}。根据样本量和得分率选择一项优先训练的英语能力。仅返回 JSON，skill 为输入中一项能力，days 为 3 至 7 的整数。',
                        json.dumps(evidence,ensure_ascii=False),config=config)
@@ -451,10 +452,13 @@ def routes(ME,DB,manage,require,audit):
         return practice.submit(db,m,room,key,body.answers,require)
 
     @router.post('/plan')
-    def plan(room:UUID,student:UUID|None=None,days:int=28,m=ME,db=DB):
+    def plan(room:UUID,student:UUID|None=None,days:int=28,statistics:bool=False,m=ME,db=DB):
         if m.role!='teacher':
             require(query(db,'SELECT 1 FROM access WHERE room=:r AND member=:s',r=room,s=student).first())
         data=build_report(room,student,days,'view',m,db,group_plan=not student)
+        if statistics:
+            require(m.role=='teacher')
+            return advice(data,audience='teacher' if student else 'class',statistics=True)
         with tasklog.track(m,'insight',room):
             return advice(data,ai.settings(db,m.org,'insight'),'class' if not student else m.role)
 

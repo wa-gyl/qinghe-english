@@ -376,6 +376,7 @@ def test_plan_filter(monkeypatch):
     monkeypatch.setattr(httpx,'post',mock)
     text=advice(report)['text']
     assert 'answer' not in text and '4 天' in text
+    assert advice(report,audience='class',statistics=True)['days']==3
     parent=advice(report,audience='parent')
     assert parent['days']==4 and '今晚' in parent['steps'][0][0]
     assert not parent['degraded'] and not parent['reason']
@@ -2261,6 +2262,8 @@ def test_teacher_ai_permissions(db,monkeypatch):
     monkeypatch.setattr(ai,'chat',lambda *args,**kw:lesson)
     assert t.post(path,json=task).is_success
     assert t.post(path+'/deck',json=lesson).is_success
+    stats=t.post(plan+'?statistics=true').json()
+    assert stats['degraded'] and stats['source']=='统计建议'
     assert t.post(plan).is_success
     assert t.post(plan+'?student='+s.get('me').json()['id']).status_code==403
     assert t.get(base+'/insights').status_code==403
